@@ -34,8 +34,15 @@ test('the kit retains its complete cover preview',()=>{
  assert.match(card,/coverStamp=\{coverStamp\}/)
 })
 
-test('automatic projects list their outputs only: raw clips have no video file to preview or download',()=>{
+test('both native and web publish bundle downloads lock to the immutable render job',()=>{
+ assert.match(api,/\?job_id=\$\{encodeURIComponent\(jobId\)\}/)
+ assert.match(kit,/variantKitPath\(projectId, variant\.id, variant\.render_job_id\)/)
+ assert.match(kit,/studioApi\.variantKit\(projectId, variant\.id, variant\.render_job_id\)/)
+})
+
+test('automatic and AI review projects list their outputs only, not legacy download cards',()=>{
  const results=read('src/features/studio/StudioResults.tsx')
- assert.match(results,/\{loaded && !automatic && children\}/)
+ assert.match(results,/const showVariants = automatic \|\| reviewFlow/)
+ assert.match(results,/\{loaded && !showVariants && children\}/)
  assert.match(read('src/features/studio/useWorkspace.ts'),/setLoaded\(true\)/)
 })

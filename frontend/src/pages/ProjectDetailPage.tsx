@@ -295,6 +295,8 @@ const ProjectDetailPage: React.FC = () => {
   const isExample = !!(currentProject.settings?.example || currentProject.processing_config?.example)
   const sourceHost = (() => { try { return currentProject.source_url ? new URL(currentProject.source_url).hostname.replace(/^www\./, '') : '' } catch { return '' } })()
   const isVisual = !!currentProject.settings?.smart_import || !!currentProject.processing_config?.smart_import || ['highlight', 'promo'].includes(currentProject.settings?.creative?.goal || currentProject.processing_config?.creative?.goal)
+  const manualOnly = !!(currentProject.settings?.manual_clip || currentProject.processing_config?.manual_clip)
+  const showStudio = isVisual || manualOnly
   const isCompleted = currentProject.status === 'completed'
   const isFailed = currentProject.status === 'failed' || (currentProject.status as string) === 'error'
   const llmKeyFailure = !timelineEmpty && classifyLlmKeyFailure(currentProject.error_message, currentProject.error_code)
@@ -316,7 +318,7 @@ const ProjectDetailPage: React.FC = () => {
   return (
     <div className="ac-page">
       {/* Krepling 特色右侧浮动锚点导航（frontend/DESIGN.md「锚点导航」） */}
-      {isCompleted || isVisual ? (
+      {isCompleted || showStudio ? (
         <FloatingAnchorNav items={[
           { id: 'section-top', label: t('概览') },
           { id: 'section-results', label: t('剪辑与成片') },
@@ -330,7 +332,7 @@ const ProjectDetailPage: React.FC = () => {
           <div style={{ minWidth: 0 }}>
             <h1 className="ac-title">{currentProject.name}</h1>
             <div className="ac-meta">
-              {isVisual ? <span>{t('智能制作')}</span> : isCompleted ? (
+              {manualOnly ? <span>{t('手剪草稿')}</span> : isVisual ? <span>{t('智能制作')}</span> : isCompleted ? (
                 <>
                   <span>{t("切片数量", { count: clips.length })}</span>
                   <span className="dot" />
@@ -368,15 +370,12 @@ const ProjectDetailPage: React.FC = () => {
             </div>
           </div>
           {isCompleted && clips.length > 0 && (
-            <>
-              <Btn onClick={() => navigate(`/studio/review/${currentProject.id}`)}>{t("候选审核台")}</Btn>
-              <Btn onClick={() => navigate(`/project/${currentProject.id}/publish`)}>{t("发布")}</Btn>
-            </>
+            <Btn onClick={() => navigate(`/project/${currentProject.id}/publish`)}>{t("发布")}</Btn>
           )}
-          {!isVisual && currentProject.status === 'pending' && (
+          {!showStudio && currentProject.status === 'pending' && (
             <Btn variant="cta" onClick={() => { trackLegacyEntry({ legacy_action: 'start_processing' }, flagAssigned('hide_legacy_entrypoints')); void handleStartProcessing() }} loading={statusLoading}>{t("开始处理")}</Btn>
           )}
-          {!isVisual && isFailed && (
+          {!showStudio && isFailed && (
             <div style={{ display: 'flex', gap: 8, flex: '0 0 auto', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <Btn onClick={() => setFeedbackOpen(true)}>{t("反馈问题")}</Btn>
               {installTranscription && !bodyOwnsInstall && <Btn variant="cta" onClick={() => navigate(installTranscription.destination)}>{t(installTranscription.label)}</Btn>}
@@ -387,12 +386,12 @@ const ProjectDetailPage: React.FC = () => {
       </header>
 
       {/* 制作流程步骤条：呈现流程位置（frontend/DESIGN.md「流程感」） */}
-      <PipelineSteps
+      {!manualOnly && <PipelineSteps
         currentIndex={isFailed ? 3 : clips.length > 0 ? 6 : currentProject.status === 'pending' ? 1 : 2}
         failed={isFailed}
-      />
+      />}
 
-      {isCompleted || isVisual ? (
+      {isCompleted || showStudio ? (
         <div id="section-results">
           <StudioResults key={currentProject.id} project={currentProject} onCreateCollection={() => setShowCreateCollection(true)} onReload={loadProject}>
             {sortedCollections.map(collection => <CollectionCard key={collection.id} collection={collection} clips={clips}

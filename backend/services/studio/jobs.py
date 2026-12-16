@@ -9,7 +9,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from backend.core import llm_usage
-from backend.services.studio import attempts, audio, intelligence, store
+from backend.services.studio import attempts, audio, intelligence, review_batch, store
 from backend.services.studio.features import flag_enabled, resolve_features
 from backend.services.studio.models import Draft, Preferences, Scene
 from backend.services.studio.project_completion import sync_project_completion
@@ -62,7 +62,49 @@ def _project_has_subtitle(project_id):
     except Exception:  # noqa: BLE001
         return False
 
-def export(project_id, draft, *, brand_outro=False, _variant_identity=None, html_template=None, html_fallback=None, safe_area='xiaohongshu', requested_template=None):
+def _subtitle_replacement(project_id, data, draft_id, variant_id):
+    from backend.services.studio.subtitle_revision import is_job_outdated
+    variant = next((v for v in data.get('output_variants', []) if v['id'] == variant_id and v.get('draft_id') == draft_id), None)
+    if not variant or variant.get('status') != 'completed':
+        return None
+    review_attempt = (data.get('generation') or {}).get('review_attempt_id')
+    if review_batch.managed(data, variant) and (review_batch.decision(variant) != 'adopted'
+                                                or variant.get('produced_by_attempt') != review_attempt):
+        return None
+    old_job = next((j for j in data['jobs'] if j['job_id'] == variant.get('render_job_id')), None)
+    if old_job and is_job_outdated(project_id, old_job):
+        return {'variant_id': variant_id, 'review_attempt_id': review_attempt,
+                'review_revision': review_batch.revision(variant), 'old_job_id': old_job['job_id']}
+    return None
+
+
+def _bind_subtitle_replacement(project_id, data, job):
+    replacement = job.get('subtitle_replacement')
+    if not replacement:
+        return
+    variant = next((v for v in data.get('output_variants', []) if v['id'] == replacement['variant_id']), None)
+    draft = next((d for d in data.get('drafts', []) if d['id'] == job['draft_id']), None)
+    if (not variant or variant.get('status') != 'completed' or variant.get('render_job_id') != replacement['old_job_id']
+            or (data.get('generation') or {}).get('review_attempt_id') != replacement['review_attempt_id']
+            or review_batch.revision(variant) != replacement['review_revision']
+            or not draft or draft.get('revision') != job.get('revision')
+            or not review_batch.delivery_allowed(data, job)):
+        return
+    from backend.services.studio.subtitle_revision import is_job_outdated
+    try:
+        outdated = is_job_outdated(project_id, job)
+    except store.ConflictError:
+        return  # keep the completed history job; do not bind to an uncertain revision
+    if not outdated:
+        # The completed file already exists. This update and binding commit as
+        # one state write, without ever overwriting the older artifact.
+        variant.update(render_job_id=job['job_id'], draft_revision=job['revision'])
+        if review_batch.managed(data, variant):
+            review_batch.record_decision(variant, 'adopted')
+
+
+def export(project_id, draft, *, brand_outro=False, _variant_identity=None, html_template=None,
+           html_fallback=None, safe_area='xiaohongshu', requested_template=None, subtitle_replacement_variant=None):
     from backend.services.output_branding import load_settings
     brand_outro = bool(brand_outro and load_settings().enabled)
     from backend.services.studio.template_choice import recorded_style
@@ -78,8 +120,22 @@ def export(project_id, draft, *, brand_outro=False, _variant_identity=None, html
     if _variant_identity is not None:
         job['variant_links'] = [list(_variant_identity)]
     def add(data):
-        active = next((j for j in data['jobs'] if j['status'] in ('queued', 'running') and j.get('snapshot') == job['snapshot']
-                       and j.get('brand_outro', False) == brand_outro), None)
+        # Enforce decisions under the same lock as the actual render reservation.
+        # An old editor or a concurrent withdrawal cannot queue an unadopted job.
+        rows = [v for v in data.get('output_variants', []) if v.get('draft_id') == draft.id and review_batch.managed(data, v)]
+        if any(review_batch.decision(v) != 'adopted' or (_variant_identity is None and v.get('status') != 'completed') for v in rows):
+            raise store.ConflictError('这条候选未采纳或已撤回，请先完成候选审核')
+        if _variant_identity is not None and rows and not any(
+            store.variant_identity(v) == _variant_identity and v.get('status') == 'queued' for v in rows
+        ):
+            raise store.ConflictError('这条版本已变化，请刷新后重试')
+        if subtitle_replacement_variant is not None:
+            replacement = _subtitle_replacement(project_id, data, draft.id, subtitle_replacement_variant)
+            if replacement:
+                job['subtitle_replacement'] = replacement
+        active = next((j for j in data['jobs'] if j['status'] in ('queued', 'running') and not j.get('review_withdrawn')
+                       and j.get('snapshot') == job['snapshot'] and j.get('brand_outro', False) == brand_outro
+                       and j.get('subtitle_replacement') == job.get('subtitle_replacement')), None)
         if active:
             if _variant_identity is not None and list(_variant_identity) not in active.get('variant_links', []):
                 active.setdefault('variant_links', []).append(list(_variant_identity))
@@ -198,6 +254,10 @@ def _render(project_id, draft, job_id, *, brand_outro=False, html_template=None,
             job = next(j for j in data['jobs'] if j['job_id'] == job_id)
             incoming = values.get('status')
             current = job.get('status')
+            if job.get('review_withdrawn'):
+                if current in ('queued', 'running'):
+                    job.update(status='cancelled', error_code='cancelled')
+                return False
             # A cancel must not be overwritten by the render finishing, and a finished
             # video must not be marked cancelled afterwards.
             if current == 'cancelled' and incoming == 'completed':
@@ -205,7 +265,10 @@ def _render(project_id, draft, job_id, *, brand_outro=False, html_template=None,
             if current == 'completed' and incoming == 'cancelled':
                 return
             job.update(values)
-        store.change(project_id, mutate)
+            if incoming == 'completed':
+                _bind_subtitle_replacement(project_id, data, job)
+            return True
+        return store.change(project_id, mutate)
 
     def _schedule_qa():
         """Enqueue shadow checks only after the export is already completed."""
@@ -224,7 +287,8 @@ def _render(project_id, draft, job_id, *, brand_outro=False, html_template=None,
             logger.warning('QA schedule failed: %s', type(error).__name__)
 
     try:
-        update(status='running', percent=5)
+        if not update(status='running', percent=5):
+            return  # withdrawn before worker start; skip FFmpeg altogether
         features = None
         try:
             features = (store.read(project_id).get('generation') or {}).get('features')
@@ -247,7 +311,8 @@ def _render(project_id, draft, job_id, *, brand_outro=False, html_template=None,
             from backend.services.studio.template_telemetry import host_facts, render_event
             # duration_ms on the event is the overlay's own time. The job record keeps the whole render.
             result = {**result, 'template_render': render_event({**host_facts(), **result['template_render']})}
-        update(status='completed', percent=100, result=result, cover_pending=True, duration_ms=elapsed)
+        if not update(status='completed', percent=100, result=result, cover_pending=True, duration_ms=elapsed):
+            return  # an in-flight encode may finish but its withdrawn file is not delivered
         render_saved = True
         try:
             _design_covers(project_id, draft, job_id)
@@ -480,11 +545,15 @@ def download(project_id, url, browser, import_options=None):
     options = {'format': 'bestvideo[height<=1080]+bestaudio/best[height<=1080]', 'outtmpl': str(folder / 'input.%(ext)s'), 'merge_output_format': 'mp4', 'noplaylist': True, 'quiet': True, 'ffmpeg_location': get_ffmpeg_path(), 'socket_timeout': 30, 'retries': 2, 'progress_hooks': [progress], 'postprocessor_hooks': [progress], **ytdlp_js_runtimes()}
     if browser:
         options['cookiesfrombrowser'] = (browser,)
-    # OP-3.2 字幕预取：灰度开启时，视频下载期间后台同步用音频小流转字幕，
-    # 完成即被 R3 断点免费消费；失败/关闭时完全走原路径（services/subtitle_prefetch.py）。
+    # 字幕预取：灰度开启时，视频下载期间后台同步用音频小流转字幕，
+    # 完成后可直接复用预取字幕断点；失败/关闭时完全走原路径（services/subtitle_prefetch.py）。
     try:
         from backend.services import subtitle_prefetch
-        subtitle_prefetch.maybe_start(project_id, folder, url, browser)
+        source_window = import_options.get('source_window') if isinstance(import_options, dict) else getattr(import_options, 'source_window', None)
+        if source_window is None:
+            subtitle_prefetch.maybe_start(project_id, folder, url, browser)
+        else:
+            subtitle_prefetch.maybe_start(project_id, folder, url, browser, source_window=source_window)
     except Exception:  # noqa: BLE001 - 预取启动失败不阻断下载
         logger.debug('subtitle prefetch start skipped', exc_info=True)
     from backend.utils.download_recovery import download_with_recovery
@@ -654,6 +723,10 @@ class ContentRunError(AttributedError, RuntimeError):
     """an uncoded content pipeline failure rebuilt across apply.get, with its snapshot."""
 
 
+class NoContentCandidates(UserFacingError):
+    """The content pipeline ran, but yielded no suitable selections."""
+
+
 def run_content(project_id, video, platform_min_sec=None, platform_min_label='', *, resume=True, fresh=False):
     """Run the existing content pipeline in this worker, without a second broker queue.
 
@@ -725,7 +798,7 @@ def run_content(project_id, video, platform_min_sec=None, platform_min_label='',
     except Exception:  # noqa: BLE001 - telemetry must not fail the pipeline
         pass
     if not clips:
-        raise UserFacingError('没有提取到可用内容片段，请检查语音/字幕，或修改方案为精彩高光')
+        raise NoContentCandidates('没有提取到可用内容片段，请检查语音/字幕，或修改方案为精彩高光')
 
     return clips
 
@@ -849,91 +922,19 @@ def _content_drafts(project_id, plan, video, platforms=()):
         # Pass the minimum only when a long platform asked for it. A two-argument mock
         # still matches every short-platform import.
         clips = run_content(project_id, video, min_sec, label) if min_sec else run_content(project_id, video)
-        from backend.utils.text_processor import TextProcessor
-        picked = []
-        for clip in clips:
-            try:
-                start = float(clip.get('start_time_seconds')) if clip.get('start_time_seconds') is not None else TextProcessor.time_to_seconds(clip['start_time'])
-                end = float(clip.get('end_time_seconds')) if clip.get('end_time_seconds') is not None else TextProcessor.time_to_seconds(clip['end_time'])
-            except (KeyError, TypeError, ValueError):
-                continue
-            picked.append((clip, start, end))
-        bounds = _complete_thought_bounds(project_id, [(s, e) for _, s, e in picked])
-        source_duration = float(intelligence._probe(video).get('duration') or 0)
-        window = (plan.get('overrides') or {}).get('source_window')
-        win_start = win_end = None
-        if isinstance(window, dict) and window.get('end') is not None:
-            try:
-                win_start = float(window.get('start', 0) or 0)
-                win_end = float(window['end'])
-                if win_end <= win_start:
-                    win_start = win_end = None
-            except (TypeError, ValueError):
-                win_start = win_end = None
-        drafts = []
-        for clip, start, end in _distinct_ranges(picked, bounds):
-            # Transcript timestamps can run past the final video frame. Keep valid content
-            # from that clip, and never let one invalid range discard the whole batch.
-            end = min(end, source_duration)
-            # T2: drop clips that fall entirely outside the requested source_window.
-            if win_start is not None and win_end is not None:
-                if end <= win_start or start >= win_end:
-                    continue
-                start = max(start, win_start)
-                end = min(end, win_end)
-                if end <= start:
-                    continue
-            try:
-                scene = Scene(
-                    id=uuid.uuid4().hex,
-                    label=str(clip.get('generated_title') or clip.get('outline') or '内容片段')[:120],
-                    start=start,
-                    end=end,
-                    evidence=str(clip.get('recommend_reason') or clip.get('recommendation_reason') or '')[:1000],
-                )
-                intelligence.validate_scenes([scene], source_duration)
-            except (KeyError, TypeError, ValueError):
-                continue
-            drafts.append({**Draft(
-                id=uuid.uuid4().hex, title=scene.label, scenes=[scene], origin='auto-content',
-                language=prefs.language, aspect=prefs.aspect, layout='crop' if prefs.aspect == 'portrait' else 'fit',
-                subtitles=True,
-            ).model_dump(), SCORE_KEY: _score(clip)})
-        if not drafts:
-            raise UserFacingError('没有提取到可渲染的内容片段，请检查字幕或重新导入')
-        return drafts
+        return _content_clip_drafts(project_id, plan, video, prefs, clips)
     if route != 'visual':
         raise UserFacingError('没有可用的自动分析路径，请检查模型设置后重试')
     if not intelligence.ready():
         raise UserFacingError('请先在设置中配置视觉理解模型')
     try:
-        events, coverage = analyze(video, prefs)
-        drafts = make_drafts(events, prefs, plan.get('overrides', {}).get('instruction', ''), source_duration=intelligence._probe(video).get('duration'))
-        window = (plan.get('overrides') or {}).get('source_window')
-        if isinstance(window, dict) and window.get('end') is not None:
-            try:
-                win_start = float(window.get('start', 0) or 0)
-                win_end = float(window['end'])
-            except (TypeError, ValueError):
-                win_start = win_end = None
-            if win_start is not None and win_end is not None and win_end > win_start:
-                filtered = []
-                for draft in drafts:
-                    scenes = []
-                    for scene in draft.get('scenes') or []:
-                        try:
-                            s = float(scene.get('start', 0))
-                            e = float(scene.get('end', 0))
-                        except (TypeError, ValueError):
-                            continue
-                        if e <= win_start or s >= win_end:
-                            continue
-                        scene = {**scene, 'start': max(s, win_start), 'end': min(e, win_end)}
-                        if scene['end'] > scene['start']:
-                            scenes.append(scene)
-                    if scenes:
-                        filtered.append({**draft, 'scenes': scenes})
-                drafts = filtered
+        overrides = plan.get('overrides') or {}
+        window = overrides.get('source_window')
+        window_kwargs = {'source_window': window} if window is not None else {}
+        events, coverage = analyze(video, prefs, **window_kwargs)
+        drafts = make_drafts(events, prefs, overrides.get('instruction', ''),
+                             source_duration=intelligence._probe(video).get('duration'), **window_kwargs)
+        drafts = _drafts_in_window(drafts, _window_bounds(plan))
     except ValueError as error:
         # A silent source that the visual route could not cut (RC156 Win QA #19): explain the missing
         # sound and point to an SRT instead of a bare 「没有找到可用镜头」. Model/network errors
@@ -946,9 +947,67 @@ def _content_drafts(project_id, plan, video, platforms=()):
     return drafts, [event.model_dump() for event in events], coverage
 
 
+def _content_clip_drafts(project_id, plan, video, prefs, clips):
+    """Convert selections into drafts without invoking the shared content pipeline a second time."""
+    from backend.utils.text_processor import TextProcessor
+    picked = []
+    for clip in clips:
+        try:
+            start = float(clip.get('start_time_seconds')) if clip.get('start_time_seconds') is not None else TextProcessor.time_to_seconds(clip['start_time'])
+            end = float(clip.get('end_time_seconds')) if clip.get('end_time_seconds') is not None else TextProcessor.time_to_seconds(clip['end_time'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        picked.append((clip, start, end))
+    bounds = _complete_thought_bounds(project_id, [(s, e) for _, s, e in picked])
+    source_duration = float(intelligence._probe(video).get('duration') or 0)
+    window = (plan.get('overrides') or {}).get('source_window')
+    win_start = win_end = None
+    if isinstance(window, dict) and window.get('end') is not None:
+        try:
+            win_start = float(window.get('start', 0) or 0)
+            win_end = float(window['end'])
+            if win_end <= win_start:
+                win_start = win_end = None
+        except (TypeError, ValueError):
+            win_start = win_end = None
+    drafts = []
+    for clip, start, end in _distinct_ranges(picked, bounds):
+        # Transcript timestamps can run past the final video frame. Keep valid content
+        # from that clip, and never let one invalid range discard the whole batch.
+        end = min(end, source_duration)
+        # T2: drop clips that fall entirely outside the requested source_window.
+        if win_start is not None and win_end is not None:
+            if end <= win_start or start >= win_end:
+                continue
+            start = max(start, win_start)
+            end = min(end, win_end)
+            if end <= start:
+                continue
+        try:
+            scene = Scene(
+                id=uuid.uuid4().hex,
+                label=str(clip.get('generated_title') or clip.get('outline') or '内容片段')[:120],
+                start=start,
+                end=end,
+                evidence=str(clip.get('recommend_reason') or clip.get('recommendation_reason') or '')[:1000],
+            )
+            intelligence.validate_scenes([scene], source_duration)
+        except (KeyError, TypeError, ValueError):
+            continue
+        drafts.append({**Draft(
+            id=uuid.uuid4().hex, title=scene.label, scenes=[scene], origin='auto-content',
+            language=prefs.language, aspect=prefs.aspect, layout='crop' if prefs.aspect == 'portrait' else 'fit',
+            subtitles=True,
+        ).model_dump(), SCORE_KEY: _score(clip)})
+    if not drafts:
+        raise NoContentCandidates('没有提取到可渲染的内容片段，请检查字幕或重新导入')
+    return drafts
+
+
 def _source_has_burned_subtitles(project_id, video=None):
     """Detect once per project and cache on the generation; detection failure means 'no'."""
-    cached = (store.read(project_id).get('generation') or {}).get('source_has_burned_subtitles')
+    state = store.read(project_id)
+    cached = (state.get('generation') or {}).get('source_has_burned_subtitles')
     if cached is not None:
         return bool(cached)
     try:
@@ -959,7 +1018,9 @@ def _source_has_burned_subtitles(project_id, video=None):
     except Exception as error:  # noqa: BLE001 - never block output on a heuristic
         logger.warning('Burned subtitle detection failed: %s', type(error).__name__)
         found, band = False, None
-    language = _burned_caption_language(video, found, (store.read(project_id).get('source_meta') or {}).get('title', ''))
+    window = _window_bounds(state.get('plan') or {})
+    window_kwargs = {'source_window': window} if window is not None else {}
+    language = _burned_caption_language(video, found, (state.get('source_meta') or {}).get('title', ''), **window_kwargs)
     if language == 'none':
         found, language = False, None  # the vision model saw no captions: the pixel heuristic was fooled by scene text
 
@@ -995,7 +1056,7 @@ BURNED_LANGUAGE_PROMPT = (
 )
 
 
-def _burned_caption_language(video, found, title=''):
+def _burned_caption_language(video, found, title='', *, source_window=None):
     """Language of the captions burned into the picture.
 
     The speech language is not enough: foreign interviews often carry English captions. The vision
@@ -1017,11 +1078,14 @@ def _burned_caption_language(video, found, title=''):
     try:
         from backend.services.publish_export import _probe
         duration = float(_probe(video).get('duration') or 0)
+        start, end = (source_window[0], min(source_window[1], duration)) if source_window is not None else (0, duration)
+        if start >= end:
+            return guess
         with tempfile.TemporaryDirectory(prefix='ac-captions-') as folder:
             frames = []
-            for index, at in enumerate((duration * 0.3, duration * 0.5, duration * 0.7)):
+            for index, at in enumerate(start + (end - start) * ratio for ratio in (.3, .5, .7)):
                 path = Path(folder) / f'{index}.jpg'
-                subprocess.run([get_ffmpeg_path(), '-v', 'error', '-ss', f'{at:.2f}', '-i', str(video), '-frames:v', '1',
+                subprocess.run([get_ffmpeg_path(), '-v', 'error', '-ss', f'{at:.6f}', '-i', str(video), '-frames:v', '1',
                                 '-vf', 'crop=iw:ih*0.35:0:ih*0.65,scale=960:-2', '-y', str(path)], check=True, capture_output=True, timeout=30)
                 frames.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(path.read_bytes()).decode()}})
             from backend.services.studio.vision_settings import effective
@@ -1453,7 +1517,7 @@ def _fail_generation(project_id, error, started, skipped, attempt_id=None, run_i
 
 def _initial_derive(project_id, plan, video, generation, platforms, branding, skipped):
     """The first generation's derive step: content drafts -> platform variants (unchanged loop)."""
-    from backend.services.platform_strategy import long_form_minimum, platform_strategy
+    from backend.services.platform_strategy import long_form_minimum
     min_sec, _label = long_form_minimum(platforms)
     duration = _known_source_duration(video) if min_sec else None
     # A source that cannot hold the long-form minimum never reaches the model when that
@@ -1467,10 +1531,20 @@ def _initial_derive(project_id, plan, video, generation, platforms, branding, sk
     else:
         base_drafts, events, coverage = produced, [], None
     if min_sec and duration is not None:
-        base_drafts = _ensure_long_coverage(base_drafts, duration, min_sec)
+        base_drafts = _long_drafts_in_window(base_drafts, duration, min_sec, plan)
+    derived_drafts, variants = _derive_platform_variants(project_id, base_drafts, video, generation, platforms, branding, skipped)
+    return derived_drafts, variants, events
+
+
+def _derive_platform_variants(project_id, base_drafts, video, generation, platforms, branding, skipped):
+    """Reuse the same eligibility and platform formatting for direct and reviewed output."""
+    from backend.services.platform_strategy import platform_strategy
+    review_before_render = bool(generation.get('review_before_render'))
     variants = []
     derived_drafts = []
-    burned = _source_has_burned_subtitles(project_id, video)
+    # The review stage must not pay to frame, package or detect caption language
+    # for clips that may never be adopted. The existing on-demand path does that.
+    burned = False if review_before_render else _source_has_burned_subtitles(project_id, video)
     framing_cache = {}
     packaging_cache = {}
     # Platform eligibility must precede the score limit: otherwise ten short clips
@@ -1487,9 +1561,6 @@ def _initial_derive(project_id, plan, video, generation, platforms, branding, sk
     chosen = selected_template(generation)
     html_ids = html_candidate_ids(base_drafts) if chosen else set()
     planned = []
-    # OP 候选采纳关卡：审阅流程（先看 AI 方案）下选段完成后不自动渲染，
-    # 全部候选落 on_demand，等用户在详情页逐条「生成这条」。
-    review_before_render = bool(generation.get('review_before_render'))
     for base in base_drafts:
         source_id = base['id']
         long_only = bool(base.get(LONG_ONLY_KEY))
@@ -1502,22 +1573,24 @@ def _initial_derive(project_id, plan, video, generation, platforms, branding, sk
                 continue
             value, trimmed = _fit_platform_limit(project_id, {**base, 'id': uuid.uuid4().hex, 'revision': 1}, strategy)
             now = (not review_before_render) and (source_id in automatic[strategy_id])
-            use_html = bool(chosen) and now and strategy.aspect == 'portrait' and source_id in html_ids
-            rank_fallback = bool(chosen) and now and strategy.aspect == 'portrait' and source_id not in html_ids
+            use_html = bool(chosen) and (now or review_before_render) and strategy.aspect == 'portrait' and source_id in html_ids
+            rank_fallback = bool(chosen) and (now or review_before_render) and strategy.aspect == 'portrait' and source_id not in html_ids
             framed = None  # on-demand versions are framed and packaged when the user asks (produce_variant)
             if now:
                 with llm_usage.timed('framing'):
                     value, framed = _apply_framing(project_id, value, strategy_id, video, burned, framing_cache, use_html)
             planned.append((strategy_id, value, trimmed, framed, now, use_html, rank_fallback, source_id))
-    with llm_usage.timed('packaging'):
-        _prefetch_packaging(project_id, [(strategy_id, value) for strategy_id, value, _, _, now, _, _, _source in planned if now], burned, packaging_cache)
-    with llm_usage.timed('post_copy'):
-        posts = _posts_for(project_id, [(strategy_id, value) for strategy_id, value, _, _, now, _, _, _source in planned if now], packaging_cache)
+    posts = {}
+    if not review_before_render:
+        with llm_usage.timed('packaging'):
+            _prefetch_packaging(project_id, [(strategy_id, value) for strategy_id, value, _, _, now, _, _, _source in planned if now], burned, packaging_cache)
+        with llm_usage.timed('post_copy'):
+            posts = _posts_for(project_id, [(strategy_id, value) for strategy_id, value, _, _, now, _, _, _source in planned if now], packaging_cache)
     for strategy_id, value, trimmed, framed, now, use_html, rank_fallback, source_id in planned:
         if now:
             value = _apply_packaging(project_id, value, strategy_id, burned, packaging_cache)
             value = _audience_title(value, strategy_id, posts.get((_content_key(value), strategy_id)))
-        layout = 'crop' if use_html and framed != 'full_frame_captions' else (value.get('layout') if framed else None)
+        layout = 'crop' if now and use_html and framed != 'full_frame_captions' else (value.get('layout') if framed else None)
         draft = _apply_strategy(value, strategy_id, burned_subtitles=burned, layout=layout, output_captions=_snapshotted_captions(generation))
         derived_drafts.append(draft.model_dump())
         variants.append({
@@ -1532,9 +1605,9 @@ def _initial_derive(project_id, plan, video, generation, platforms, branding, sk
             **({'html_fallback': 'rank', 'requested_template': chosen} if rank_fallback else {}),
         })
     _queue_best_first(variants)
-    if not variants:
+    if not variants and not review_before_render:
         raise UserFacingError(sentence('no_complete_version'))
-    return derived_drafts, variants, events
+    return derived_drafts, variants
 
 
 
@@ -1731,6 +1804,44 @@ def _draft_usable(draft, strategy):
     return _eligible_for_platform(draft, strategy)
 
 
+def _window_bounds(plan):
+    from math import isfinite
+    window = (plan.get('overrides') or {}).get('source_window')
+    if isinstance(window, dict) and window.get('end') is not None:
+        try:
+            start, end = float(window.get('start', 0) or 0), float(window['end'])
+            if 0 <= start < end and isfinite(end):
+                return start, end
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _drafts_in_window(drafts, window):
+    if window is None:
+        return drafts
+    start, end = window
+    kept = []
+    for draft in drafts:
+        scenes = []
+        for scene in draft['scenes']:
+            left, right = max(start, scene['start']), min(end, scene['end'])
+            if right - left >= .1:  # the Scene model and editor reject shorter clips
+                scenes.append({**scene, 'start': left, 'end': right})
+        if scenes:
+            kept.append({**draft, 'scenes': scenes})
+    return kept
+
+
+def _long_drafts_in_window(drafts, duration, min_sec, plan):
+    bounds = _window_bounds(plan)
+    if bounds is None:
+        return _ensure_long_coverage(drafts, duration, min_sec)
+    start, end = bounds
+    # Never extend an eligible long version into material the user did not select.
+    return _ensure_long_coverage(_drafts_in_window(drafts, bounds), min(end, duration), min_sec, floor_sec=start)
+
+
 def _grow_span(start, end, min_sec, floor, ceiling):
     """Grow [start, end] to min_sec inside [floor, ceiling], extending the end first."""
     floor, ceiling = float(floor), float(ceiling)
@@ -1760,7 +1871,7 @@ def _grow_span(start, end, min_sec, floor, ceiling):
     return start, end
 
 
-def _pick_long_run(pieces, source_duration, min_sec):
+def _pick_long_run(pieces, source_duration, min_sec, floor_sec=0.0):
     """Narrowest run of time-adjacent pieces that can reach min_sec inside the source."""
     count = len(pieces)
     for width in range(1, count + 1):
@@ -1768,7 +1879,7 @@ def _pick_long_run(pieces, source_duration, min_sec):
         for index in range(0, count - width + 1):
             run = pieces[index:index + width]
             start, end = run[0]['start'], run[-1]['end']
-            floor = pieces[index - 1]['end'] if index else 0.0
+            floor = pieces[index - 1]['end'] if index else floor_sec
             ceiling = pieces[index + width]['start'] if index + width < count else source_duration
             fitted = _grow_span(start, end, min_sec, min(floor, start), max(ceiling, end))
             if fitted is None:
@@ -1781,13 +1892,13 @@ def _pick_long_run(pieces, source_duration, min_sec):
     return None
 
 
-def _ensure_long_coverage(drafts, source_duration, min_sec):
+def _ensure_long_coverage(drafts, source_duration, min_sec, floor_sec=0.0):
     """Append one >= min_sec draft when the source can hold it and none of the picks already do.
 
     Short drafts stay, so other platforms keep them. The added draft is marked long-only.
-    Growth stays inside [0, source_duration]: a short source is left unchanged.
+    Growth stays inside [floor_sec, source_duration]: a short range is left unchanged.
     """
-    if not drafts or source_duration is None or source_duration < min_sec:
+    if not drafts or source_duration is None or source_duration - floor_sec < min_sec:
         return drafts
     if any(not draft.get(LONG_ONLY_KEY) and _draft_duration(draft) >= min_sec for draft in drafts):
         return drafts
@@ -1802,7 +1913,7 @@ def _ensure_long_coverage(drafts, source_duration, min_sec):
         for scene in draft.get('scenes') or []:
             start, end = float(scene.get('start') or 0), float(scene.get('end') or 0)
             end = min(end, float(source_duration))
-            start = max(0.0, min(start, end))
+            start = max(floor_sec, min(start, end))
             if end - start <= 0:
                 continue
             pieces.append({
@@ -1811,7 +1922,7 @@ def _ensure_long_coverage(drafts, source_duration, min_sec):
                 'evidence': scene.get('evidence') or '',
             })
     pieces.sort(key=lambda item: (item['start'], item['end']))
-    chosen = _pick_long_run(pieces, float(source_duration), min_sec)
+    chosen = _pick_long_run(pieces, float(source_duration), min_sec, floor_sec)
     if chosen is None:
         return drafts
     start, end, piece = chosen
@@ -1884,21 +1995,58 @@ def _automatic_drafts(base_drafts, limit=None):
     return {draft['id'] for draft in top} | {draft['id'] for draft in base_drafts if SCORE_KEY not in draft}
 
 
+def _claim_review_selection(data, item):
+    generation = data['generation']
+    review_attempt = generation.get('review_attempt_id')
+    if not review_attempt or item.get('produced_by_attempt') != review_attempt:
+        raise store.ConflictError('这是上一轮的备选片段，请查看当前方案')
+    if generation.get('status') not in ('awaiting_review', 'rendering', 'completed', 'partial', 'failed'):
+        raise store.ConflictError('请等当前方案完成候选分析后再生成')
+    receipt = attempts.current(data)
+    if receipt and (receipt.get('kind') != 'generation' or generation.get('attempt_id') != receipt['attempt_id']):
+        raise store.ConflictError('当前分析尚未结束，请稍后重试')
+    if not receipt:
+        receipt = attempts.open_attempt(data, 'generation', run_id=uuid.uuid4().hex, now=store.now())
+        analysis = data.get('analysis') or {}
+        data['analysis'] = {**store.attempt_identity(analysis, generation), **store.carry_screening(analysis, generation),
+                            'status': 'running', 'phase': 'rendering', 'run_id': receipt['run_id'],
+                            'message': '正在生成已选成片', 'instance': store.INSTANCE, 'created_at': store.now()}
+    attempts.inherit_plan(receipt, data, item)
+    # Same round scope as retry: only the user's selected output has a render receipt.
+    item['redone_by_attempt'] = receipt['attempt_id']
+    generation.update(attempt_id=receipt['attempt_id'])
+
+
 def produce_variant(project_id, variant_id):
     """Frame, package and render one on-demand variant."""
     def start(data):
         item = next((value for value in data.get('output_variants', []) if value['id'] == variant_id), None)
         if not item:
             raise FileNotFoundError('成片版本不存在')
+        generation = data.get('generation') or {}
+        review = bool(generation.get('review_before_render'))
         if item.get('status') != 'on_demand':
+            if review and generation.get('review_attempt_id') and item.get('produced_by_attempt') == generation['review_attempt_id']:
+                return None  # same click already held; a failed variant has its own retry action
             raise UserFacingError('这条成片已经在生成或已完成')
         if not any(draft['id'] == item['draft_id'] for draft in data.get('drafts', [])):
             raise FileNotFoundError('来源草稿不存在')
+        if review:
+            if review_batch.decision(item) != 'pending':
+                raise store.ConflictError('请在当前审核列表重新采纳这条候选')
+            _claim_review_selection(data, item)
+            review_batch.record_decision(item, 'adopted')
+        elif review_batch.managed(data, item):
+            raise store.ConflictError('请在当前审核列表采纳这条候选')
         return _start_preparing(data, item)
     # One locked change checks and claims: a double click must not prepare (and pay for) it twice.
     attempt_id = store.change(project_id, start)
-    _submit_on_demand(project_id, variant_id, attempt_id)
-    return next(item for item in store.read(project_id)['output_variants'] if item['id'] == variant_id)
+    if attempt_id is not None:
+        _submit_on_demand(project_id, variant_id, attempt_id)
+    state = store.read(project_id)
+    if attempt_id is not None and (state.get('generation') or {}).get('review_before_render'):
+        sync_project_completion(project_id)
+    return next(item for item in state['output_variants'] if item['id'] == variant_id)
 
 
 def _start_preparing(data, item):
@@ -1913,7 +2061,8 @@ def _start_preparing(data, item):
 
 def _submit_on_demand(project_id, variant_id, attempt_id):
     try:
-        executor.submit(_produce_on_demand, project_id, variant_id, _io_receipt=('preparation', variant_id, attempt_id))
+        executor.submit(_produce_on_demand, project_id, variant_id,
+                        expected_preparation=attempt_id, _io_receipt=('preparation', variant_id, attempt_id))
     except Exception as error:
         store.remember_submission_rejection(project_id, ('preparation', variant_id, attempt_id), error_code=studio_error_code(error))
         capture_studio_exception(error, 'dispatch')
@@ -1921,6 +2070,8 @@ def _submit_on_demand(project_id, variant_id, attempt_id):
         code = studio_error_code(error)
         def failed(data):
             target = next(item for item in data['output_variants'] if item['id'] == variant_id)
+            if target.get('preparation_run_id') != attempt_id or target.get('status') != 'preparing':
+                return  # failure from an older request cannot overwrite a newer decision
             target.update(status='failed', error=message, error_code=code, needs_prepare=True)
             target.pop('instance', None)
             _finish_generation(data)
@@ -1930,34 +2081,57 @@ def _submit_on_demand(project_id, variant_id, attempt_id):
 
 
 @_tracked('production')
-def _produce_on_demand(project_id, variant_id):
+def _produce_on_demand(project_id, variant_id, *, expected_preparation=None):
     from backend.core.job_budget import JobDurationExceeded, suspend_clip_job_budget
+    variant = None
     try:
         state = store.read(project_id)
         variant = next(item for item in state['output_variants'] if item['id'] == variant_id)
+        if expected_preparation and (variant.get('preparation_run_id') != expected_preparation or variant.get('status') != 'preparing'):
+            return
+        if review_batch.managed(state, variant) and review_batch.decision(variant) != 'adopted':
+            return
         raw = next(item for item in state['drafts'] if item['id'] == variant['draft_id'])
         video = source(project_id)
         burned = _source_has_burned_subtitles(project_id, video)
         strategy_id = variant['strategy_id']
-        value, framed = _apply_framing(project_id, raw, strategy_id, video, burned, {})
+        # Reviewed HTML picks use the same crop and safe-area as automatic picks.
+        use_html = variant.get('html_template') in HTML_TEMPLATE_IDS
+        if use_html:
+            value, framed = _apply_framing(project_id, raw, strategy_id, video, burned, {}, True)
+        else:
+            value, framed = _apply_framing(project_id, raw, strategy_id, video, burned, {})
         value = _apply_packaging(project_id, value, strategy_id, burned, {})
         posts = _posts_for(project_id, [(strategy_id, value)], {})
         value = _audience_title(value, strategy_id, posts.get((_content_key(value), strategy_id)))
-        draft = _apply_strategy(value, strategy_id, burned_subtitles=burned, layout=value.get('layout') if framed else None, output_captions=_snapshotted_captions(state.get('generation'))).model_dump()
+        layout = 'crop' if use_html and framed != 'full_frame_captions' else (value.get('layout') if framed else None)
+        draft = _apply_strategy(value, strategy_id, burned_subtitles=burned, layout=layout,
+                                output_captions=_snapshotted_captions(state.get('generation'))).model_dump()
 
         def ready(data):
-            for index, item in enumerate(data['drafts']):
-                if item['id'] == draft['id']:
-                    data['drafts'][index] = {**draft, 'updated_at': store.now()}
             target = next(item for item in data['output_variants'] if item['id'] == variant_id)
+            preparation_id = variant.get('preparation_run_id')
+            if preparation_id and (target.get('status') != 'preparing' or target.get('preparation_run_id') != preparation_id):
+                return False
+            for index, item in enumerate(data['drafts']):
+                if item['id'] != draft['id']:
+                    continue
+                if item.get('revision') != raw.get('revision'):
+                    raise store.ConflictError('草稿刚刚修改，请按最新版本重试')
+                data['drafts'][index] = {**draft, 'updated_at': store.now()}
+                break
+            else:
+                raise FileNotFoundError('来源草稿不存在')
+            target['draft_revision'] = draft['revision']
             if framed:
                 target['framing'] = framed
             if (_content_key(value), strategy_id) in posts:
                 target['post'] = posts[_content_key(value), strategy_id]
             target['status'] = 'queued'  # ready: only now may a dispatcher render it
             target.pop('instance', None)
-        store.change(project_id, ready)
-        _dispatch_pending_variants(project_id)
+            return True
+        if store.change(project_id, ready):
+            _dispatch_pending_variants(project_id)
     except Exception as error:
         with suspend_clip_job_budget():
             store.raise_owned_read_error(error)  # noqa: BLE001 - the variant shows the failure and can be retried
@@ -1968,6 +2142,11 @@ def _produce_on_demand(project_id, variant_id):
 
             def failed(data):
                 target = next(item for item in data['output_variants'] if item['id'] == variant_id)
+                if variant is None:
+                    return
+                preparation_id = variant.get('preparation_run_id')
+                if preparation_id and (target.get('preparation_run_id') != preparation_id or target.get('status') != 'preparing'):
+                    return
                 target.update(status='failed', error=message, error_code=code, needs_prepare=True)
                 target.pop('instance', None)
                 _finish_generation(data)
@@ -2006,44 +2185,57 @@ def _variant_attempt(data, retry, variant):
     return receipt
 
 
-def retry_variant(project_id, variant_id, retry=None):
-    state = store.read(project_id)
-    if retry is not None and attempts.by_key(state, retry.get('key')):
-        return next(item for item in state['output_variants'] if item['id'] == variant_id)
-    variant = next((item for item in state.get('output_variants', []) if item['id'] == variant_id), None)
-    if not variant:
-        raise FileNotFoundError('成片版本不存在')
-    if variant.get('status') != 'failed':
+def claim_variant_retry(data, item, retry=None):
+    """Common reservation for one-row and atomic review-batch retry."""
+    if item.get('status') != 'failed':
         raise UserFacingError('只有失败的成片版本可以重试')
-    raw = next((item for item in state.get('drafts', []) if item['id'] == variant['draft_id']), None)
-    if not raw:
-        raise FileNotFoundError('来源草稿不存在')
-    if variant.get('needs_prepare'):
-        def prepare(data):
-            item = next(value for value in data['output_variants'] if value['id'] == variant_id)
-            if item.get('status') != 'failed':
-                raise UserFacingError('只有失败的成片版本可以重试')
-            receipt = _variant_attempt(data, retry, item)
-            data['analysis'] = {**store.attempt_identity(data.get('analysis'), data.get('generation')), **_carried_progress(data.get('analysis')), 'status': 'running', 'phase': 'rendering', 'run_id': receipt['run_id'], 'message': '正在重试成片版本', 'instance': store.INSTANCE, 'created_at': store.now()}
-            return _start_preparing(data, item)
-        attempt_id = store.change(project_id, prepare)
-        _submit_on_demand(project_id, variant_id, attempt_id)
-        return next(item for item in store.read(project_id)['output_variants'] if item['id'] == variant_id)
-    def update(data):
-        item = next(value for value in data['output_variants'] if value['id'] == variant_id)
-        if item.get('status') != 'failed':
-            raise UserFacingError('只有失败的成片版本可以重试')
-        item.update(status='queued', render_attempt_id=uuid.uuid4().hex)
-        item.pop('render_dispatch_claimed', None)
-        item.pop('render_dispatch_instance', None)
-        item.pop('render_job_id', None)
-        item.pop('error', None)
-        item.pop('error_code', None)
-        data['generation'].update(status='rendering')
-        receipt = _variant_attempt(data, retry, item)
-        data['analysis'] = {**store.attempt_identity(data.get('analysis'), data.get('generation')), **_carried_progress(data.get('analysis')), 'status': 'running', 'phase': 'rendering', 'run_id': receipt['run_id'], 'message': '正在重试成片版本', 'instance': store.INSTANCE, 'created_at': store.now()}
-    store.change(project_id, update)
-    _dispatch_pending_variants(project_id)
+    if review_batch.managed(data, item):
+        if (review_batch.decision(item) != 'adopted'
+                or item.get('produced_by_attempt') != (data.get('generation') or {}).get('review_attempt_id')):
+            raise store.ConflictError('只能重试当前审核轮次中已采纳的失败版本')
+    receipt = _variant_attempt(data, retry, item)
+    data['analysis'] = {**store.attempt_identity(data.get('analysis'), data.get('generation')), **_carried_progress(data.get('analysis')),
+                        'status': 'running', 'phase': 'rendering', 'run_id': receipt['run_id'], 'message': '正在重试成片版本',
+                        'instance': store.INSTANCE, 'created_at': store.now()}
+    if item.get('needs_prepare'):
+        return _start_preparing(data, item)
+    item.update(status='queued', render_attempt_id=uuid.uuid4().hex)
+    for key in ('render_dispatch_claimed', 'render_dispatch_instance', 'render_job_id', 'error', 'error_code'):
+        item.pop(key, None)
+    data['generation'].update(status='rendering')
+    return None
+
+
+def retry_variant(project_id, variant_id, retry=None):
+    # Preserve the legacy endpoint's observed failure check, then re-check it
+    # under the reservation lock in case another request won the race.
+    state = store.read(project_id)
+    observed = next((row for row in state.get('output_variants', []) if row['id'] == variant_id), None)
+    if not observed:
+        raise FileNotFoundError('成片版本不存在')
+    if retry is not None and attempts.by_key(state, retry.get('key')):
+        return observed
+    if observed.get('status') != 'failed':
+        raise UserFacingError('只有失败的成片版本可以重试')
+
+    def reserve(data):
+        item = next((row for row in data.get('output_variants', []) if row['id'] == variant_id), None)
+        if not item:
+            raise FileNotFoundError('成片版本不存在')
+        if retry is not None and attempts.by_key(data, retry.get('key')):
+            return None, True
+        if not any(draft['id'] == item['draft_id'] for draft in data.get('drafts', [])):
+            raise FileNotFoundError('来源草稿不存在')
+        token = claim_variant_retry(data, item, retry)
+        if review_batch.managed(data, item):
+            review_batch.record_decision(item, 'adopted')
+        return token, False
+    attempt_id, replayed = store.change(project_id, reserve)
+    if not replayed:
+        if attempt_id:
+            _submit_on_demand(project_id, variant_id, attempt_id)
+        else:
+            _dispatch_pending_variants(project_id)
     return next(item for item in store.read(project_id)['output_variants'] if item['id'] == variant_id)
 
 
@@ -2056,6 +2248,8 @@ def _sync_variant_status(project_id, job_id, status, error=None):
                     job['finished_at'] = store.now()
         for variant in data.get('output_variants', []):
             if variant.get('render_job_id') == job_id:
+                if variant.get('review_decision') in ('withdrawn', 'rejected'):
+                    continue
                 current = variant.get('status')
                 if current == 'cancelled' and status == 'completed':
                     continue
@@ -2104,7 +2298,7 @@ def inspect_project(project_id, options, url=None, browser=None, *, producer=Non
             'auto_start': options.auto_start,
             # OP 候选采纳关卡：「先看 AI 方案」流程标记——选段完成后全部候选
             # 落 on_demand（不自动渲染），等用户在详情页逐条采纳生成
-            'review_before_render': bool(getattr(options, 'review_before_render', False)),
+            **({'review_before_render': True} if getattr(options, 'review_before_render', False) else {}),
             'portrait_style': options.portrait_style,
             **({'html_template': options.html_template} if getattr(options, 'html_template', None) else {}),
             **({'recommended_template': options.recommended_template} if getattr(options, 'recommended_template', None) else {}),
@@ -2277,6 +2471,12 @@ def confirm_project(project_id, body):
         else:
             pending = attempts.open_attempt(state, 'production', run_id=state['analysis']['run_id'], now=store.now())
         attempts.bind_plan(pending, plan)  # the confirmed plan is this attempt's own
+        generation = state.get('generation') or {}
+        if generation.get('review_before_render'):
+            plan['review_before_render'] = True
+            state['analysis']['message'] = '正在分析候选片段'
+            generation.update(status='production', review_attempt_id=pending['attempt_id'],
+                              started_at=store.now(), **_generation_route(plan))
         store.write(project_id, state)
         try:
             executor.submit(_produce_selected, project_id, plan, _io_receipt=('analysis', state['analysis']['run_id'], 'production'))
@@ -2298,6 +2498,50 @@ def _add_confirmed_drafts(data, drafts):
     data['drafts'].extend(rows)
 
 
+def _finish_candidate_review(project_id, plan, video, base_drafts, result):
+    """Persist eligible platform candidates and the analysis receipt together, with no render dispatch."""
+    from backend.services.platform_strategy import long_form_minimum
+    state = store.read(project_id)
+    generation = state['generation']
+    run_id = (state.get('analysis') or {}).get('run_id')
+    review_attempt_id = generation.get('review_attempt_id')
+    platforms = generation.get('requested_platforms') or []
+    branding = generation.get('branding') or {'outro_enabled': True, 'outro_version': 'v1'}
+    base_drafts = _drafts_in_window(base_drafts, _window_bounds(plan))
+    min_sec, _label = long_form_minimum(platforms)
+    duration = _known_source_duration(video) if min_sec else None
+    if min_sec and duration is not None:
+        base_drafts = _long_drafts_in_window(base_drafts, duration, min_sec, plan)
+    skipped = []
+    drafts, variants = _derive_platform_variants(project_id, base_drafts, video, generation, platforms, branding, skipped)
+    status = 'awaiting_review' if variants else 'failed' if result.get('status') == 'failed' else 'no_candidates'
+
+    def persist(data):
+        current = data.get('generation') or {}
+        current_analysis = data.get('analysis') or {}
+        if (current.get('review_attempt_id') != review_attempt_id or current_analysis.get('run_id') != run_id
+                or current_analysis.get('status') != 'running'):
+            return
+        _add_confirmed_drafts(data, drafts)
+        attempts.own_outputs(data, variants)
+        for variant in variants:
+            variant.update(review_decision='pending', review_revision=1)
+        data['output_variants'].extend(variants)
+        current.update(status=status, review_candidate_count=len(variants), skipped=skipped)
+        if status == 'failed':
+            current.update(error=result.get('error'), error_code=result.get('error_code'),
+                           failure_stage='production', finished_at=store.now())
+        store.settle_attempt(data, kind='production', analysis=result)
+    store.change(project_id, persist)
+    sync_project_completion(project_id)
+
+
+def _fail_candidate_review(data, analysis):
+    if store.settle_attempt(data, kind='production', analysis=analysis):
+        data['generation'].update(status='failed', error=analysis.get('error'), error_code=analysis.get('error_code'),
+                                  failure_stage='production', finished_at=store.now())
+
+
 @_tracked('production')
 def _produce_selected(project_id, plan):
     from backend.core.job_budget import suspend_clip_job_budget
@@ -2305,6 +2549,8 @@ def _produce_selected(project_id, plan):
     started = monotonic()
     succeeded_goals, failed_goals, reported = [], [], []
     result_count = 0
+    review = bool(plan.get('review_before_render'))
+    candidates = []
     labels = {'content':'内容切片','highlight':'精彩高光','promo':'推广成片'}
     errors = []
     error_codes = []
@@ -2320,30 +2566,43 @@ def _produce_selected(project_id, plan):
     try:
         mark_project(project_id, 'processing', awaiting_confirmation=False, import_staging=False, creative=plan['confirmed_preferences'])
         video = source(project_id)
-        instruction = plan.get('overrides', {}).get('instruction', '')
+        overrides = plan.get('overrides') or {}
+        instruction = overrides.get('instruction', '')
+        window = overrides.get('source_window')
+        window_kwargs = {'source_window': window} if window is not None else {}
         for goal in plan['selected_goals']:
             try:
                 prefs = Preferences.model_validate(plan.get('goal_preferences', {}).get(goal) or {**plan['confirmed_preferences'], 'goal':goal})
-                stage('制作' + labels[goal])
+                stage(('分析' if review else '制作') + labels[goal])
                 if goal == 'content' or plan.get('confirmed_analysis', 'subtitle') == 'subtitle':
                     if subtitle_error is not None:
                         raise subtitle_error
                     if subtitle_clips is None:
                         try:
-                            subtitle_clips = run_content(project_id, video)
+                            from backend.services.platform_strategy import long_form_minimum
+                            generation = (store.read(project_id).get('generation') or {}) if review else {}
+                            platforms = generation.get('requested_platforms') or []
+                            min_sec, platform_label = long_form_minimum(platforms)
+                            # One subtitle analysis shared across all selected goals.
+                            subtitle_clips = run_content(project_id, video, min_sec, platform_label) if min_sec else run_content(project_id, video)
                         except Exception as error:
                             subtitle_error = error
                             raise
-                    if goal == 'highlight':
+                    if goal == 'content':
+                        drafts = _content_clip_drafts(project_id, plan, video, prefs, subtitle_clips) if review else []
+                    elif goal == 'highlight':
                         from backend.services.studio.subtitle_highlights import make_highlights
                         drafts = make_highlights(subtitle_clips, prefs, intelligence._probe(video).get('duration'))
-                        store.change(project_id, lambda data, drafts=drafts: _add_confirmed_drafts(data, drafts))
-                    if goal == 'promo':
+                    else:
                         from backend.services.studio.subtitle_promo import make_promos
                         drafts = make_promos(project_id, subtitle_clips, prefs, intelligence._probe(video).get('duration'), instruction)
+                    drafts = _drafts_in_window(drafts, _window_bounds(plan))
+                    if review:
+                        candidates.extend(drafts)
+                    elif goal != 'content':
                         store.change(project_id, lambda data, drafts=drafts: _add_confirmed_drafts(data, drafts))
                     mark_project(project_id, 'processing')
-                    result_count += len(subtitle_clips) if goal == 'content' else len(drafts)
+                    result_count += len(subtitle_clips) if goal == 'content' and not review else len(drafts)
                     succeeded_goals.append(goal)
                     continue
                 if plan.get('confirmed_analysis', 'subtitle') != 'visual':
@@ -2354,22 +2613,29 @@ def _produce_selected(project_id, plan):
                     raise visual_error
                 if events is None:
                     try:
-                        events, coverage = analyze(video, prefs, stage, instruction) if instruction else analyze(video, prefs, stage)
+                        events, coverage = analyze(video, prefs, stage, instruction, **window_kwargs) if instruction else analyze(video, prefs, stage, **window_kwargs)
                     except Exception as error:
                         # Both visual goals share one attempt, including its failure.
                         # A second paid scan requires a new explicit user confirmation.
                         visual_error = error
                         raise
                     store.change(project_id, lambda data:data.update(events=[e.model_dump() for e in events]))
-                drafts = make_drafts(events, prefs, instruction, source_duration=intelligence._probe(video).get('duration'))
+                drafts = make_drafts(events, prefs, instruction, source_duration=intelligence._probe(video).get('duration'), **window_kwargs)
+                drafts = _drafts_in_window(drafts, _window_bounds(plan))
                 if (video.parent / 'input.srt').exists():
                     for draft in drafts:
                         draft['subtitles'] = True
-                store.change(project_id, lambda data, drafts=drafts: _add_confirmed_drafts(data, drafts))
+                if review:
+                    candidates.extend(drafts)
+                else:
+                    store.change(project_id, lambda data, drafts=drafts: _add_confirmed_drafts(data, drafts))
                 result_count += len(drafts)
                 succeeded_goals.append(goal)
             except Exception as error:
                 store.raise_owned_read_error(error)
+                if review and isinstance(error, NoContentCandidates):
+                    succeeded_goals.append(goal)
+                    continue
                 failed_goals.append(goal)
                 error_codes.append(studio_error_code(error))
                 goal_errors.append(error)
@@ -2412,8 +2678,12 @@ def _produce_selected(project_id, plan):
                 result['secondary_failure_stages'] = [f.get('failure_stage') or '' for f in others]
         from backend.core.llm_emit import failure_in_hand
         with failure_in_hand(held):
-            store.change(project_id, lambda data: store.settle_attempt(data, kind='production', analysis=result))
-        mark_project(project_id, 'failed' if errors else 'completed', studio_draft_count=len(store.read(project_id)['drafts']))
+            if review:
+                _finish_candidate_review(project_id, plan, video, candidates, result)
+            else:
+                store.change(project_id, lambda data: store.settle_attempt(data, kind='production', analysis=result))
+        if not review:
+            mark_project(project_id, 'failed' if errors else 'completed', studio_draft_count=len(store.read(project_id)['drafts']))
     except Exception as error:
         with suspend_clip_job_budget():
             store.raise_owned_read_error(error)
@@ -2424,7 +2694,11 @@ def _produce_selected(project_id, plan):
                 'result_count':result_count, 'duration_ms':round((monotonic() - started) * 1000),
                 **studio_failure_context(error, 'production')}
             try:
-                store.change(project_id, lambda data: store.settle_attempt(data, kind='production', analysis=failure))
-                mark_project(project_id,'failed')
+                if review:
+                    store.change(project_id, lambda data: _fail_candidate_review(data, failure))
+                    sync_project_completion(project_id)
+                else:
+                    store.change(project_id, lambda data: store.settle_attempt(data, kind='production', analysis=failure))
+                    mark_project(project_id,'failed')
             except FileNotFoundError:
                 pass

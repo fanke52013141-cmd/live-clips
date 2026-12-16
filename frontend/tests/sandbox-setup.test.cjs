@@ -13,7 +13,7 @@ function runWithSetup(body, { setup = true, env = {} } = {}) {
   const file = path.join(dir, 'probe.test.cjs')
   fs.writeFileSync(file, `const { test, after } = require('node:test')\nconst vm = require('node:vm')\n${body}\n`)
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT' && k !== 'NODE_OPTIONS' && k !== 'AC_STRICT_SETUP_OWNER'))
-  const result = spawnSync(process.execPath, [...(setup ? ['--require', SETUP] : []), '--test', file], { encoding: 'utf8', cwd: __dirname, env: { ...clean, ...env } })
+  const result = spawnSync(process.execPath, [...(setup ? ['--require', SETUP] : []), '--test', '--test-reporter=tap', file], { encoding: 'utf8', cwd: __dirname, env: { ...clean, ...env } })
   fs.rmSync(dir, { recursive: true, force: true })
   return result
 }

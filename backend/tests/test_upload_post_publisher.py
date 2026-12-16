@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     d = tmp_path / "data"
+    monkeypatch.setenv("AUTOCLIP_ENABLE_EXTERNAL_PUBLISH", "1")  # opted-in provider fixtures
     monkeypatch.setenv("AUTOCLIP_DATA_DIR", str(d))
     monkeypatch.setenv("AUTOCLIP_APP_DIR", str(d))
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{d / 'test.db'}")

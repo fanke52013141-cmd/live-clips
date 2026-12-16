@@ -4,6 +4,7 @@ import api from '../services/api'
 
 export interface UploadPostConfigView {
   configured: boolean
+  external_publish_enabled?: boolean
   source: string
   api_key_masked: string
   user: string
@@ -72,7 +73,7 @@ export const uploadPostApi = {
   start: (projectId: string, clipId: string, body: PublishClipBody): Promise<{ ok: boolean; job_id: string; status: string }> =>
     observeStudioOperation('social_publish', () => api.post(`/publish/upload-post/${projectId}/clips/${clipId}`, body), undefined, { ...workflow.context(projectId), source_type: /^studio-[a-f0-9]{32}$/.test(clipId) ? 'studio' : 'legacy', gateway: 'upload-post', scheduled: !!body.scheduled_date }),
   job: (jobId: string): Promise<PublishJobView> => api.get(`/publish/upload-post/jobs/${jobId}`),
-  records: (projectId: string): Promise<{ records: PublishRecord[] }> => api.get(`/publish/upload-post/${projectId}/records`),
+  records: (projectId: string): Promise<{ records: PublishRecord[]; external_publish_enabled?: boolean }> => api.get(`/publish/upload-post/${projectId}/records`),
   cancel: (projectId: string, requestId: string): Promise<{ ok: boolean; status: string }> =>
     api.delete(`/publish/upload-post/${projectId}/records/${requestId}`),
 }

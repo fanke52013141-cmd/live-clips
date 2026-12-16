@@ -36,6 +36,7 @@ const PublishWeekPage: React.FC = () => {
   const [platforms, setPlatforms] = useState<string[]>([])
   const [user, setUser] = useState('')
   const [loading, setLoading] = useState(true)
+  const [externalEnabled, setExternalEnabled] = useState(false)
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -45,6 +46,7 @@ const PublishWeekPage: React.FC = () => {
     let cancelled = false
     const load = async () => {
       setLoading(true)
+      setExternalEnabled(false)
       setError(null)
       try {
         const [cfg, recordRes, loaded] = await Promise.all([
@@ -53,6 +55,7 @@ const PublishWeekPage: React.FC = () => {
           projectApi.getClips(projectId),
         ])
         if (cancelled) return
+        setExternalEnabled(cfg.external_publish_enabled === true)
         setConfigured(cfg.configured)
         setRecords(recordRes.records || [])
         setClips((loaded || []).map((clip) => ({
@@ -60,7 +63,7 @@ const PublishWeekPage: React.FC = () => {
           title: clip.generated_title || clip.title || '',
           score: clip.final_score || 0,
         })))
-        if (!cfg.configured) return
+        if (cfg.external_publish_enabled !== true || !cfg.configured) return
         const res = await uploadPostApi.profiles()
         if (cancelled) return
         const list = res.profiles || []
@@ -86,7 +89,7 @@ const PublishWeekPage: React.FC = () => {
   const nothingLeft = !remainingClips(clips, records).length
 
   const confirm = async () => {
-    if (!fresh.length || running) return
+    if (!externalEnabled || !fresh.length || running) return
     if (!platforms.length) {
       setError(t("至少选一个平台"))
       return
@@ -158,7 +161,13 @@ const PublishWeekPage: React.FC = () => {
       </header>
 
       {loading && <div style={{ marginTop: 28 }}><StatusDot tone="accent" label={t("还在处理中")} /></div>}
-      {!loading && !configured && !error && (
+      {!loading && !externalEnabled && !error && (
+        <div className="ac-empty" style={{ marginTop: 28 }}>
+          <p role="status">{t("服务器未开启对外发布。仍可下载 MP4，已提交到平台的排期不会自动取消。")}</p>
+          <Btn size="sm" onClick={() => navigate(`/project/${projectId}/publish`)}>{t("查看发布记录")}</Btn>
+        </div>
+      )}
+      {!loading && externalEnabled && !configured && !error && (
         <div className="ac-empty" style={{ marginTop: 28 }}>
           <b>{t("还没有配置发布密钥。到设置里填一次即可。")}</b>
           <div style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -167,7 +176,7 @@ const PublishWeekPage: React.FC = () => {
           </div>
         </div>
       )}
-      {!loading && configured && (
+      {!loading && externalEnabled && configured && (
         <>
           <p className="ac-sub" style={{ marginTop: 20 }}>
             {t("按分数把还没发的切片填进每周一、三、五的 09:00。确认之后才会提交，默认仅自己可见。")}

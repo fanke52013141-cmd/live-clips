@@ -53,7 +53,8 @@ def test_cover_uses_packaged_frame_not_original_source(completed, monkeypatch):
     path, at = cover_svc.resolve_clip_frame('p1', CID)
     assert path == completed and 0 < at < 26.7
 
-def test_upload_post_submits_exact_export_and_records_revision(completed):
+def test_upload_post_submits_exact_export_and_records_revision(completed, monkeypatch):
+    monkeypatch.setenv("AUTOCLIP_ENABLE_EXTERNAL_PUBLISH", "1")
     from backend.services import upload_post_publisher as up
     calls = []
     class Session:
@@ -68,6 +69,7 @@ def test_upload_post_submits_exact_export_and_records_revision(completed):
     assert record['studio_job_id'] == JID and record['title'] == 'Saved V2'
 
 def test_bilibili_uses_exported_file_and_preserves_private_default(completed, monkeypatch):
+    monkeypatch.setenv("AUTOCLIP_ENABLE_EXTERNAL_PUBLISH", "1")
     from backend.services import bilibili_publisher as bili
     monkeypatch.setattr(bili, 'load_config', lambda: SimpleNamespace(configured=True, cookie='test'))
     calls = []

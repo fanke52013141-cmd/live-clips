@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from studio.engines.base import EngineContext
 from studio.engines.gen_providers import GenProvider, default_gen_providers
 from studio.models import StudioArtifact, StudioCandidate, StudioProject
+from studio.review_service import current_decisions
 from studio.settings import Settings
 
 L3_TOP_N = 5
@@ -38,12 +39,7 @@ def _select_candidates(
     with sf() as s:
         if s.get(StudioProject, project_id) is None:
             raise HookGenError(f"项目不存在: {project_id}")
-        q = select(StudioCandidate).where(
-            StudioCandidate.project_id == project_id,
-            StudioCandidate.layer == "clips1",
-            StudioCandidate.adopted.is_(True),
-        ).order_by(StudioCandidate.rank_score.desc())
-        rows = s.execute(q).scalars().all()
+        rows = [c for c, _ in current_decisions(s, project_id, approved_only=True)]
         top_n = L4_TOP_N if level == 4 else L3_TOP_N
         gated = rows[:top_n]
         if candidate_ids is not None:

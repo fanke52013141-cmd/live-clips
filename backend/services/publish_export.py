@@ -67,9 +67,9 @@ def find_source_srt(project_id: str) -> Optional[Path]:
     from backend.core.path_utils import get_project_directory
     project_dir = get_project_directory(project_id)
     for p in (project_dir / "raw" / "input.srt", project_dir / "metadata" / "input.srt"):
-        if p.exists():
+        if p.is_file():
             return p
-    found = list((project_dir / "metadata").glob("*.srt"))
+    found = sorted(p for p in (project_dir / "metadata").glob("*.srt") if p.name != 'source_window.srt')
     return found[0] if found else None
 
 
@@ -256,6 +256,11 @@ def _build_filter(req: ExportRequest, spec: Dict[str, Any], srt_path: Optional[P
         style = SUBTITLE_STYLES.get(subtitle_style, SUBTITLE_STYLES["clean"])
         if spec.get("w") and spec.get("h") and spec["h"] > spec["w"]:
             style = portrait_subtitle_style(style)
+            if spec.get("studio_safe_subtitles"):
+                # These are conservative Studio UI insets, not claims about any
+                # platform's current overlay. SRT uses libass's 384×288 canvas.
+                style = re.sub(r"\bMarginV=[0-9.]+", "MarginV=55", style)
+                style += ",MarginL=16,MarginR=54"
         if font:
             style = f"FontName={cjk_font_family(font)}," + style
         from backend.services.studio.packaging_render import FONT_DIR
@@ -308,6 +313,16 @@ def export_clip(req: ExportRequest) -> Dict[str, Any]:
         duration = float(spec["max_sec"])
         warnings.append(f"按时长上限截到 {spec['max_sec']}s（{req.preset}）")
 
+    subtitle_stamp = None
+    subtitle_cache = {}
+    confirmed_track = None
+    if req.subtitles and not studio:
+        from backend.services.studio import subtitle_revision
+        confirmed_track = subtitle_revision.active(req.project_id)
+        if confirmed_track:
+            subtitle_stamp = confirmed_track.stamp([(start, start + duration)])
+        subtitle_cache = {'subtitle_range': [start, start + duration], 'subtitle_stamp': subtitle_stamp}
+
     title = str(clip.get("generated_title") or clip.get("title") or clip.get("outline") or f"切片{req.clip_id}")
     from backend.core.path_utils import get_project_directory
     out_dir = get_project_directory(req.project_id) / "output" / "exports"
@@ -321,6 +336,8 @@ def export_clip(req: ExportRequest) -> Dict[str, Any]:
         slug += f"_{req.layout}"
     if req.subtitles and not studio:
         slug += '_captions-v2'
+        if subtitle_stamp:
+            slug += f'_{subtitle_stamp[:16]}'
     if req.brand_outro:
         slug += "_autoclip-outro-v1"
     out_path = out_dir / f"{slug}.mp4"
@@ -331,7 +348,7 @@ def export_clip(req: ExportRequest) -> Dict[str, Any]:
         result = {"ok": True, "path": str(out_path), "cached": True, "preset": req.preset,
                   "clip_id": req.clip_id, "title": title, "duration_sec": info.get('duration') or round(duration, 2),
                   "width": info.get('width'), "height": info.get('height'),
-                  "fps": info.get('fps'), "video_codec": info.get('video_codec'), "warnings": warnings}
+                  "fps": info.get('fps'), "video_codec": info.get('video_codec'), "warnings": warnings, **subtitle_cache}
         return result
 
     font = resolve_cjk_font()
@@ -342,7 +359,7 @@ def export_clip(req: ExportRequest) -> Dict[str, Any]:
     title_file = None
     try:
         if req.subtitles and not studio:
-            entries = _load_srt_entries(req.project_id)
+            entries = confirmed_track.entries if subtitle_stamp else _load_srt_entries(req.project_id)
             source_info = _probe(video) if not spec.get('w') or not spec.get('h') else spec
             width = source_info.get('w') or source_info.get('width') or 1920
             height = source_info.get('h') or source_info.get('height') or 1080
@@ -390,7 +407,7 @@ def export_clip(req: ExportRequest) -> Dict[str, Any]:
             "duration_sec": info.get("duration") or round(duration, 2),
             "width": info.get("width"), "height": info.get("height"),
             "fps": info.get("fps"), "video_codec": info.get("video_codec"),
-            "font": str(font) if font else None, "warnings": warnings,
+            "font": str(font) if font else None, "warnings": warnings, **subtitle_cache,
         }
         meta_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return result

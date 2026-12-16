@@ -41,15 +41,18 @@ const PublishListPage: React.FC = () => {
   const view = params.get('view') === 'calendar' ? 'calendar' : 'list'
   const [records, setRecords] = useState<PublishRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [externalEnabled, setExternalEnabled] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState<string | null>(null)
   const [cursor, setCursor] = useState<{ year: number; month: number } | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
+    setExternalEnabled(false)
     setError(null)
     try {
       const res = await uploadPostApi.records(projectId)
+      setExternalEnabled(res.external_publish_enabled === true)
       setRecords(res.records || [])
     } catch (err) {
       setError(readApiDetail(err, t("发布失败")))
@@ -110,7 +113,7 @@ const PublishListPage: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginTop: 10, flexWrap: 'wrap' }}>
           <h1 className="ac-title" style={{ marginTop: 0 }}>{t("发布")}</h1>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Btn size="sm" onClick={() => navigate(`/project/${projectId}/publish/week`)}>{t("排这一周")}</Btn>
+            {externalEnabled && <Btn size="sm" onClick={() => navigate(`/project/${projectId}/publish/week`)}>{t("排这一周")}</Btn>}
             <Segmented
               size="sm"
               ariaLabel={t("发布")}
@@ -123,10 +126,13 @@ const PublishListPage: React.FC = () => {
       </header>
 
       {loading && <div style={{ marginTop: 28 }}><StatusDot tone="accent" label={t("还在处理中")} /></div>}
+      {!loading && !externalEnabled && !error && (
+        <p className="ac-sub" role="status">{t("服务器未开启对外发布。仍可下载 MP4，已提交到平台的排期不会自动取消。")}</p>
+      )}
       {!loading && view === 'list' && !records.length && !error && (
         <div className="ac-empty" style={{ marginTop: 28 }}>
           <b>{t("还没有发布记录。")}</b>
-          <span>{t("从切片上打开发布。")}</span>
+          {externalEnabled && <span>{t("从切片上打开发布。")}</span>}
         </div>
       )}
       {!loading && view === 'list' && records.length > 0 && (

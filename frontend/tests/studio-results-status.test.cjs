@@ -9,7 +9,7 @@ function render(automatic, phase, status = 'running', buttons = [], calls = [], 
   const workspace = {
     analysis: { status, phase, message, error, error_code: errorCode, failure_stage: failureStage },
     generation: generationOverride.value || (automatic ? { auto_start: true, status: status === 'failed' ? 'failed' : 'screening' } : null),
-    drafts: [], jobs: [], events: [], output_variants: [], attempts: attemptsOverride.value || undefined,
+    drafts: reviewFixture.value?.drafts || [], jobs: [], events: [], output_variants: reviewFixture.value?.variants || [], attempts: attemptsOverride.value || undefined,
   }
   const exportsObject = {}
   const children = ({ children }) => React.createElement('div', null, children)
@@ -21,12 +21,13 @@ function render(automatic, phase, status = 'running', buttons = [], calls = [], 
     if (name === './settingsReturn') return require('./load-ts.cjs').loadTs(path.resolve(__dirname, '../src/features/studio/settingsReturn.ts'))
     if (name === './failureAction') return require('./load-ts.cjs').loadTs(path.resolve(__dirname, '../src/features/studio/failureAction.ts'))
     if (name === './studioProgress') return require('./load-ts.cjs').loadTs(path.resolve(__dirname, '../src/features/studio/studioProgress.ts'))
-    if (name === '../../i18n') return { t: value => value, getLocale: () => 'zh' }
+    if (name === '../../i18n') return { t: (value, fields = {}) => value.replace(/\{\{(\w+)\}\}/g, (_, k) => fields[k] ?? k), getLocale: () => 'zh' }
     if (name === '../../ui') return { Btn: props => { buttons.push(props); return React.createElement('button', null, props.children) },
-      Section: ({ children, description, right }) => React.createElement('section', null, description, right, children),
+      Section: ({ id, title, children, description, right }) => React.createElement('section', { id }, title, description, right, children),
       Dialog: empty, fmtDuration: String }
     if (name === './useWorkspace') return { useWorkspace: () => ({ workspace, loaded: true, loading: false, refresh() {} }) }
-    if (name === './api') return { studioApi: { source: () => '/test.mp4', analyze: async (...args) => calls.push(args), retry: async (...args) => calls.push(['retry', ...args]) }, errorText: String }
+    if (name === './api') return { studioApi: { source: () => '/test.mp4', analyze: async (...args) => calls.push(args), retry: async (...args) => calls.push(['retry', ...args]),
+      reviewCandidates: async (...args) => { calls.push(['review', ...args]); return { variants: [] } } }, errorText: String }
     if (name === '../../utils/llmFailure') return require('./load-ts.cjs').loadTs(path.resolve(__dirname, '../src/utils/llmFailure.ts'))
     if (name === '../../utils/timelineFailure') return require('./load-ts.cjs').loadTs(path.resolve(__dirname, '../src/utils/timelineFailure.ts'))
     if (name === './importReadiness') return require('./load-ts.cjs').loadTs(path.resolve(__dirname, '../src/features/studio/importReadiness.ts'))
@@ -59,8 +60,10 @@ function render(automatic, phase, status = 'running', buttons = [], calls = [], 
     if (name === './overrides') return { followOutputLeave: () => {} }
     if (name === '../../analytics/observer') return { workflow: { emit: () => {} } }
     if (name === './ExportHistory') return { __esModule: true, default: empty }
-    if (name === './DraftResultCard') return { __esModule: true, default: empty }
-    if (name === './OutputVariantCard') return { __esModule: true, default: empty }
+    if (name === './DraftResultCard') return { __esModule: true, default: ({ draft }) => React.createElement('span', null, draft.title) }
+    if (name === './OutputVariantCard') return { __esModule: true, default: ({ variant }) => React.createElement('span', null, variant.id) }
+    if (name === './CandidateReviewPanel') return loadTsx('../src/features/studio/CandidateReviewPanel.tsx', moduleRequire)
+    if (name === '../../analytics/workflow') return { telemetryId: () => 'test-review' }
     if (name === './studio.css' || name === './quick-output.css') return {}
     return { default: empty }
   }
@@ -69,7 +72,7 @@ function render(automatic, phase, status = 'running', buttons = [], calls = [], 
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, { exports: exportsObject, require: moduleRequire, URLSearchParams })
   return renderToStaticMarkup(React.createElement(exportsObject.default, {
-    project: { id: 'test', status: 'processing', settings: { smart_import: {} }, clips: [], collections: [] },
+    project: { id: 'test', status: 'processing', settings: { smart_import: {} }, clips: [], collections: [], ...projectOverride.value },
     onCreateCollection() {}, onReload() {},
   }))
 }
@@ -86,6 +89,68 @@ const navigations = []
 const generationOverride = { value: null }
 const attemptsOverride = { value: null }
 const routeSearch = { value: '' }
+const reviewFixture = { value: null }
+const projectOverride = { value: null }
+
+test('review candidates use this project and current attempt; old completed films stay available', async () => {
+  const draft = (id, title) => ({ id, title, scenes: [{ id: 'scene', start: 117, end: 141, evidence: '真实原片依据' }] })
+  const variant = (id, draftId, attempt, status) => ({ id, draft_id: draftId, produced_by_attempt: attempt, status, strategy_id: 'douyin' })
+  reviewFixture.value = {
+    drafts: [draft('current', '本次候选'), draft('old', '旧候选')],
+    variants: [variant('review-now', 'current', 'new', 'on_demand'), variant('review-stale', 'old', 'old', 'on_demand'), variant('older-completed', 'old', 'old', 'completed')],
+  }
+  generationOverride.value = { auto_start: false, status: 'awaiting_review', review_before_render: true, review_attempt_id: 'new' }
+  try {
+    const buttons = [], calls = []
+    const html = render(false, 'production', 'completed', buttons, calls)
+    assert.match(html, /id="section-review"/)
+    assert.match(html, /本次候选/)
+    assert.match(html, /真实原片依据/)
+    assert.match(html, /older-completed/)
+    assert.match(html, /历史成片/)
+    assert.doesNotMatch(html, /旧候选|review-stale/)
+    assert.deepEqual(calls, [], 'opening review must not render a clip')
+    assert.equal(buttons.filter(b => b.children === '确认并生成这条').length, 1)
+    await buttons.find(b => b.children === '确认并生成这条').onClick()
+    assert.equal(JSON.stringify(calls), JSON.stringify([['review', 'test', {
+      review_attempt_id: 'new', action: 'adopt', idempotency_key: 'r-test-review',
+      variants: [{ variant_id: 'review-now', review_revision: 1 }],
+    }]]))
+  } finally {
+    reviewFixture.value = null
+    generationOverride.value = null
+  }
+})
+
+test('zero confirmed candidates are not mislabeled as generating or failed', () => {
+  generationOverride.value = { auto_start: false, status: 'no_candidates', review_before_render: true, review_attempt_id: 'new' }
+  try {
+    const html = render(false, 'production', 'completed')
+    assert.match(html, /本次没有找到符合要求的候选/)
+    assert.doesNotMatch(html, /确认并生成这条|暂时没有可用成片|AI 正在按所选平台制作成片/)
+  } finally { generationOverride.value = null }
+})
+
+test('an old completed review with no attempt id still shows its legacy draft', () => {
+  reviewFixture.value = { drafts: [{ id: 'legacy', title: '老项目草稿' }] }
+  generationOverride.value = { auto_start: false, status: 'completed', review_before_render: true }
+  try {
+    const html = render(false, 'production', 'completed')
+    assert.match(html, /老项目草稿/)
+    assert.doesNotMatch(html, /本轮候选审核/)
+  } finally { generationOverride.value = null; reviewFixture.value = null }
+})
+
+test('a manual-only pending project shows its editable draft without an AI call to action', () => {
+  reviewFixture.value = { drafts: [{ id: 'manual', title: '刚手剪的素材', origin: 'manual_clip' }] }
+  projectOverride.value = { status: 'pending', settings: { manual_clip: true } }
+  try {
+    const html = render(false, undefined, 'completed')
+    assert.match(html, /手剪草稿/)
+    assert.match(html, /刚手剪的素材/)
+    assert.doesNotMatch(html, /调整制作方案|AI 正在按所选平台制作成片/)
+  } finally { projectOverride.value = null; reviewFixture.value = null }
+})
 
 test('automatic screening never asks for a manual confirmation', () => {
   assert.doesNotMatch(render(true, 'screening'), /识别完成后，请确认要制作的类型/)

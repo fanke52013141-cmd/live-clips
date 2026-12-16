@@ -6,6 +6,8 @@ import tomllib
 
 import pytest
 
+from scripts.check_readmes import FILES, UPSTREAM_README_DIR
+
 ROOT = Path(__file__).resolve().parents[2]
 DEV_PACKAGES = {'pytest', 'pytest-cov', 'pytest-mock'}
 INSTALL_COMMANDS = ('uvx autoclip-mcp', 'npx skills add zhouxiaoka/autoclip')
@@ -62,7 +64,8 @@ def test_distribution_is_autoclip_mcp_and_keeps_runtime_pins():
 def test_registry_metadata_matches_the_pypi_package():
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     server = json.loads((ROOT / 'server.json').read_text(encoding='utf-8'))
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    assert Path(project['readme']) == UPSTREAM_README_DIR / 'README.md'
+    readme = (ROOT / project['readme']).read_text(encoding='utf-8')
     name = server['name']
     package = server['packages'][0]
     assert name == 'io.github.zhouxiaoka/autoclip-mcp'
@@ -82,14 +85,7 @@ def test_registry_metadata_matches_the_pypi_package():
 @pytest.mark.stdlib_only
 def test_docs_advertise_the_one_line_install_commands():
     surfaces = [
-        ROOT / 'README.md',
-        ROOT / 'README-EN.md',
-        ROOT / 'README-JA.md',
-        ROOT / 'README-KO.md',
-        ROOT / 'README-ES.md',
-        ROOT / 'README-PT.md',
-        ROOT / 'README-RU.md',
-        ROOT / 'README-FR.md',
+        *(ROOT / UPSTREAM_README_DIR / name for name in FILES),
         ROOT / 'docs' / 'CLI_AND_MCP.md',
         ROOT / 'skills' / 'autoclip' / 'SKILL.md',
     ]

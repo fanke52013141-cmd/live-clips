@@ -1,4 +1,4 @@
-"""Mirror durable automatic-generation terminals into the project index."""
+"""Mirror durable generation and human review states into the project index."""
 from datetime import datetime, timezone
 import json
 import logging
@@ -57,15 +57,30 @@ def sync_project_completion(project_id, db=None):
                     return False
                 if any(not isinstance(row, dict) for row in [*raw_variants, *drafts]):
                     return False
+            # A local manual draft has no AI generation or variant. Never
+            # classify its draft as an exported film, or change the status of
+            # an AI project just because a user added an independent cut.
+            if data.get('manual_clip') is True and not generation and not analysis and not raw_variants:
+                jobs = data.get('jobs', [])
+                if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
+                    return False
+                if db is not None:
+                    return _update_manual_index(project_id, db, drafts, jobs)
+                from backend.core.database import SessionLocal
+                with SessionLocal() as session:
+                    return _update_manual_index(project_id, session, drafts, jobs)
             outcome = generation.get('status')
             variants = [item for item in raw_variants if item.get('status') != 'on_demand']
-            if not generation.get('auto_start') or outcome not in ('completed', 'partial', 'failed'):
+            review = bool(generation.get('review_before_render'))
+            terminal = outcome in ('completed', 'partial', 'failed')
+            if not ((generation.get('auto_start') and terminal)
+                    or (review and (terminal or outcome in ('awaiting_review', 'no_candidates', 'rendering')))):
                 return False
             # generation.status is the project-index source of truth. A terminal
             # receipt must leave SQLite even when analysis or variant rows lag.
             completed = sum(item.get('status') == 'completed' for item in variants)
-            failure = _failure(generation, analysis) if outcome != 'completed' else (None, None)
-            billable = _billable_before_failure(generation, analysis) if outcome != 'completed' else None
+            failure = _failure(generation, analysis) if outcome in ('partial', 'failed') else (None, None)
+            billable = _billable_before_failure(generation, analysis) if outcome in ('partial', 'failed') else None
             if db is not None:
                 return _update_index(project_id, db, outcome, completed, len(drafts), failure, billable)
             from backend.core.database import SessionLocal
@@ -76,6 +91,31 @@ def sync_project_completion(project_id, db=None):
                 db.rollback()
             logger.warning('Studio project completion mirror deferred: %s', type(error).__name__)
             return False
+
+
+def _update_manual_index(project_id, db, drafts, jobs):
+    from backend.models.project import Project, ProjectStatus
+
+    project = db.get(Project, project_id)
+    config = (project.processing_config or {}) if project is not None else {}
+    if not config.get("manual_clip") or config.get("smart_import"):
+        return False
+    current = {item.get("id"): item.get("revision") for item in drafts}
+    completed = {job["draft_id"] for job in jobs
+                 if job.get("status") == "completed" and job.get("draft_id") in current
+                 and current[job["draft_id"]] == job.get("revision")}
+    status = ProjectStatus.COMPLETED if completed else ProjectStatus.PENDING
+    updated = {**config, "studio_draft_count": len(drafts), "manual_output_count": len(completed)}
+    if project.status == status and updated == config:
+        return False
+    project.status = status
+    project.processing_config = updated
+    if completed and not project.completed_at:
+        project.completed_at = datetime.now(timezone.utc)
+    elif not completed:
+        project.completed_at = None
+    db.commit()
+    return True
 
 
 def _failure(generation, analysis):
@@ -106,10 +146,13 @@ def _update_index(project_id, db, outcome, completed, draft_count, failure=(None
     project = db.get(Project, project_id)
     if project is None or not (project.processing_config or {}).get('smart_import'):
         return False
-    status = ProjectStatus.COMPLETED if outcome == 'completed' else ProjectStatus.FAILED
+    status = {'completed': ProjectStatus.COMPLETED, 'awaiting_review': ProjectStatus.PENDING,
+              'no_candidates': ProjectStatus.PENDING, 'rendering': ProjectStatus.PROCESSING}.get(outcome, ProjectStatus.FAILED)
     config = {key: value for key, value in (project.processing_config or {}).items()
               if key not in ('studio_generation_error', 'studio_generation_error_code', 'billable_calls_before_failure')}
     config.update(studio_completed_variant_count=completed, studio_draft_count=draft_count, studio_generation_status=outcome)
+    if outcome in ('awaiting_review', 'no_candidates', 'rendering'):
+        config.update(import_staging=False, awaiting_confirmation=False)
     message, code = failure
     if message:
         config['studio_generation_error'] = message

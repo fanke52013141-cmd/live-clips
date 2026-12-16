@@ -1,6 +1,8 @@
-# AutoClip 文档中心
+# 项目文档索引
 
-[项目首页与八语 README](../README.md) · [English README](../README-EN.md)
+[SliceStudio 首页](../README.md) · [独立审核台演示](../README.studio.md) · [AutoClip 上游文档归档](upstream/autoclip/README.md) · [Upstream English](upstream/autoclip/README-EN.md)
+
+以下条目含 AutoClip 上游资料。链接中的上游安装包和反馈渠道不是 SliceStudio 的发行渠道。
 
 ## 研究
 

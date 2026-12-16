@@ -44,7 +44,7 @@ export default function DraftSettingsPanel({ draft, patch, scene, currentTime, o
   const tracked = !!scene?.crop_track?.length
   const shotMode = frameModeAt(scene, currentTime)
   const shotIndex = shotIndexAt(scene, currentTime)
-  const runtime = framing.status?.status
+  const runtime = draft.origin === 'manual_clip' ? undefined : framing.status?.status
   return <aside className="studio-edit-panel">
     <div className="studio-panel-head">
       <h2>{t("成片设置")}</h2>
@@ -144,7 +144,7 @@ export default function DraftSettingsPanel({ draft, patch, scene, currentTime, o
         </>}
       </details>}
 
-      {!draft.packaging && <Row label={t("文字语言")} hint={t("选择翻译语言后，渲染时会翻译片头文字与字幕。")}>
+      {draft.origin !== 'manual_clip' && !draft.packaging && <Row label={t("文字语言")} hint={t("选择翻译语言后，渲染时会翻译片头文字与字幕。")}>
         <Select aria-label={t("文字语言")} size="small" style={{ width: 140 }} value={draft.language}
           options={languages.map(l => ({ value: l.value, label: l.value === 'source' ? t('原语言') : l.label }))}
           onChange={value => patch({ language: value as Draft['language'] })} />

@@ -21,6 +21,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from backend.services.publish_policy import ExternalPublishDisabled, external_publish_enabled, require_external_publish
+
 logger = logging.getLogger(__name__)
 
 CONFIG_FILENAME = "bilibili.json"
@@ -53,6 +55,7 @@ class BilibiliConfig:
     def public(self) -> dict[str, Any]:
         return {
             "configured": self.configured,
+            "external_publish_enabled": external_publish_enabled(),
             "source": self.source,
             "nickname": self.nickname,
             "uid": self.uid,
@@ -280,6 +283,7 @@ def upload_cover(
     session: requests.Session | None = None,
 ) -> str:
     """POST /x/vu/web/cover/up，返回封面 URL。"""
+    require_external_publish()
     if not jpeg:
         raise BilibiliError("封面是空的")
     parsed = parse_cookie(cookie)
@@ -333,6 +337,7 @@ def upload_video(
     封面：优先调用方传入的设计封面 / 已落盘封面；没有就成片截帧。
     封面任一环节失败都不挡投稿。
     """
+    require_external_publish()
     parsed = parse_cookie(cookie)
     header = cookie_header(parsed)
     path = Path(video_path)
@@ -365,6 +370,7 @@ def upload_video(
         raise BilibiliError("预上传没有返回凭证")
     chunk_size = int(preupload.get("chunk_size") or 10485760)
     biz_id = int(preupload["biz_id"])
+    require_external_publish()
     init = http.post(
         url,
         headers=_headers(header, {"X-Upos-Auth": auth}),
@@ -387,6 +393,7 @@ def upload_video(
         for index in range(chunks):
             blob = handle.read(chunk_size)
             offset = index * chunk_size
+            require_external_publish()
             put = http.put(
                 url,
                 headers={"X-Upos-Auth": auth},
@@ -406,6 +413,7 @@ def upload_video(
             text = (put.text or "").strip()
             if put.status_code >= 400 or (text and text != "MULTIPART_PUT_SUCCESS"):
                 raise BilibiliError(f"分片上传失败: {text or put.status_code}")
+    require_external_publish()
     merged = http.post(
         url,
         headers=_headers(header, {"X-Upos-Auth": auth, "Content-Type": "application/json"}),
@@ -435,6 +443,8 @@ def upload_video(
         if not jpeg:
             jpeg = extract_cover_jpeg(path)
         cover_url = upload_cover(cookie, jpeg, session=http)
+    except ExternalPublishDisabled:
+        raise
     except BilibiliError as exc:
         # 封面失败不挡投稿：创作中心多数账号仍接受空封面，由平台自动截帧。
         logger.warning("B 站封面未上传，继续投稿: %s", exc)
@@ -451,6 +461,7 @@ def upload_video(
         cover=cover_url,
         tags=tags,
     )
+    require_external_publish()
     submitted = http.post(
         "https://member.bilibili.com/x/vu/web/add/v3",
         headers=_headers(header, {"Content-Type": "application/json"}),
@@ -477,6 +488,7 @@ def _write_record(project_id: str, record: dict[str, Any]) -> None:
 
 def publish_clip(req: BilibiliPublishRequest, session: requests.Session | None = None) -> dict[str, Any]:
     """渲成 B 站横屏成片（命中缓存则不重渲）再投稿。"""
+    require_external_publish()
     from backend.services.publish_export import ExportRequest, export_clip, load_clip_meta
 
     cfg = load_config()
@@ -504,6 +516,7 @@ def publish_clip(req: BilibiliPublishRequest, session: requests.Session | None =
     description = req.description if req.description is not None else post.get("description", "")
     dtime = schedule_unix(req.scheduled_date, req.timezone)
     video_path = Path(export["path"])
+    require_external_publish()
     uploaded = upload_video(
         cfg.cookie,
         video_path,
@@ -607,6 +620,7 @@ def _read_job(job_id: str) -> dict[str, Any] | None:
 
 
 def start_publish(req: BilibiliPublishRequest) -> dict[str, Any]:
+    require_external_publish()
     job_id = str(uuid.uuid4())
     _remember_job({
         "job_id": job_id, "status": "queued", "project_id": req.project_id, "clip_id": req.clip_id,
@@ -634,6 +648,8 @@ def _run_job(job_id: str, req: BilibiliPublishRequest) -> None:
                 "message": record.get("bvid"),
             }],
         )
+    except ExternalPublishDisabled as exc:
+        job.update(status="failed", stage="blocked", error=str(exc))
     except Exception as exc:
         logger.exception("B 站投稿失败")
         job.update(status="failed", error=str(exc)[:500])

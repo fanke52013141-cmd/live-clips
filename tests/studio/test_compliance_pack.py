@@ -1,6 +1,5 @@
 """合规四件套与发布包测试（P2-7/P2-8）。"""
 import json
-import zipfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -93,6 +92,7 @@ def env(tmp_path):
     with sf() as s:
         lic = StudioLicense(
             licensor="主播A", scope={"platforms": ["douyin", "kuaishou"]},
+            proof_path="fixture-proof.pdf",
             expires_at=date.today() + timedelta(days=30),
         )
         s.add(lic)
@@ -180,27 +180,17 @@ def test_evidence_package(env):
         assert s.execute(select(StudioArtifact).where(StudioArtifact.kind == "evidence")).scalars().one()
 
 
-def test_pack_douyin_and_bilibili_warning(env):
-    sf, pid, cid, _, _, tmp = env
-    r = build_pack(sf, pid, ["douyin", "bilibili"], tmp / "pack")
-    assert Path(r["zip_path"]).is_file() and r["zip_bytes"] > 0
-    # 竖屏成片 → 抖音匹配，B站画幅警告（不静默拉伸）
-    assert any("bilibili" in w and "不匹配" in w for w in r["warnings"])
-    assert not any(w.startswith("douyin/") and "不匹配" in w for w in r["warnings"])
-    # 文案超限截断+原文保留
-    assert any("截断" in w for w in r["warnings"])
-    sub = tmp / "pack" / "douyin" / cid
-    assert (sub / "video.mp4").is_file() and (sub / "cover.jpg").is_file()
-    assert (sub / "caption_full.txt").is_file()
-    meta = json.loads((sub / "meta.json").read_text(encoding="utf-8"))
-    assert meta["caption_overflow"] is True and meta["aspect_ok"] is True
-    sa = json.loads((tmp / "pack" / "douyin" / "safe_area.json").read_text(encoding="utf-8"))
-    assert "经验值" in sa["note"]
-    with zipfile.ZipFile(r["zip_path"]) as zf:
-        names = zf.namelist()
-        assert any("safe_area.json" in n for n in names)
+def test_pack_blocks_old_fakes_and_unlicensed_platforms(env):
+    sf, pid, _, _, _, tmp = env
+    with pytest.raises(PackError, match="不包含该平台"):
+        build_pack(sf, pid, ["douyin", "bilibili"], tmp / "pack")
+    # 历史假成片的 portrait 元数据不能充当已通过解码的真实证据，演示包亦然。
+    with pytest.raises(PackError, match="当前版本"):
+        build_pack(sf, pid, ["douyin"], tmp / "pack")
+    with pytest.raises(PackError, match="当前版本"):
+        build_pack(sf, pid, ["douyin"], tmp / "pack", demo=True)
     with sf() as s:
-        assert s.execute(select(StudioArtifact).where(StudioArtifact.kind == "publish_pack")).scalars().one()
+        assert not s.execute(select(StudioArtifact).where(StudioArtifact.kind == "publish_pack")).scalars().first()
 
 
 def test_pack_unknown_platform(env):

@@ -18,10 +18,12 @@ import { displayedProgress, studioRunProgress } from './studioProgress'
 import { recordSuccess } from './etaModel'
 import { CONTINUE_PARAM, settingsReturnUrl } from './settingsReturn'
 import { useWorkspace } from './useWorkspace'
-import { Scene, Draft } from './types'
+import { Scene, Draft, type OutputVariant } from './types'
 import ExportHistory from './ExportHistory'
 import DraftResultCard from './DraftResultCard'
 import OutputVariantCard from './OutputVariantCard'
+import CandidateReviewPanel, { reviewDecision, reviewRevision } from './CandidateReviewPanel'
+import ManualClipPanel from './ManualClipPanel'
 import { platformLabel } from './platformLabel'
 import { flagAssigned, flagEnabled } from '../../analytics/flags'
 import { trackLegacyEntry } from '../../analytics/studio'
@@ -44,25 +46,49 @@ export default function StudioResults({ project, children, onCreateCollection, o
   const [history, setHistory] = useState(false)
   const [busy,setBusy] = useState('')
   const [actionError,setActionError] = useState('')
+  const actionInFlight = useRef(false)
+  const [reviewUpdates, setReviewUpdates] = useState<Record<string, OutputVariant>>({})
+  const [newlyWithdrawnJobs, setNewlyWithdrawnJobs] = useState<string[]>([])
   const [preview,setPreview] = useState<Scene|null>(null)
   const [exporting,setExporting] = useState<Draft|null>(null)
   const [aiSettings, setAiSettings] = useState<ModelSettings | null>(null)
+  const manualOnly = !!(project.settings?.manual_clip || project.processing_config?.manual_clip)
   useEffect(() => {
+    if (manualOnly) return
     let live = true
     modelSettingsApi.get().then(v => { if (live) setAiSettings(v) }).catch(() => { if (live) setAiSettings(null) })
     return () => { live = false }
-  }, [])
+  }, [manualOnly])
   const goal = project.settings?.creative?.goal || project.processing_config?.creative?.goal || 'content'
   const visual = goal !== 'content'
   const sourceDuration=workspace.plan?.source_duration ?? workspace.analysis?.coverage?.duration
   const managed = visual || !!project.settings?.smart_import || !!project.processing_config?.smart_import
   const automatic = !!workspace.generation?.auto_start
+  const reviewConfigured = workspace.generation?.review_before_render === true
+  const reviewAttemptId = workspace.generation?.review_attempt_id
+  const variants = (workspace.output_variants || []).map(item => {
+    const updated = reviewUpdates[item.id]
+    return updated && reviewRevision(updated) > reviewRevision(item) ? updated : item
+  })
+  // A pre-review-migration project may have only legacy drafts even though its saved option says "review".
+  const reviewFlow = reviewConfigured && (!!reviewAttemptId || variants.some(item => item.review_revision !== undefined)
+    || workspace.analysis?.status === 'running' || workspace.analysis?.status === 'awaiting_confirmation')
+  const reviewRows = reviewAttemptId ? variants.filter(item => item.produced_by_attempt === reviewAttemptId) : []
+  const decidedVariants = variants.filter(item => !['rejected', 'withdrawn'].includes(reviewDecision(item))
+    && (item.review_revision === undefined || item.produced_by_attempt === reviewAttemptId || item.status === 'completed'))
+  const visibleVariants = (reviewFlow ? reviewRows.filter(item => reviewDecision(item) === 'adopted')
+    : decidedVariants.slice().sort((a, b) => Number(a.status === 'on_demand') - Number(b.status === 'on_demand')))
+  const historicalVariants = reviewFlow ? decidedVariants.filter(item => item.produced_by_attempt !== reviewAttemptId
+    && item.status === 'completed' && reviewDecision(item) === 'adopted') : []
+  const showVariants = automatic || reviewFlow
+  const noCandidates = reviewFlow && workspace.generation?.status === 'no_candidates'
+  const manualDrafts = showVariants ? workspace.drafts.filter(draft => draft.origin === 'manual_clip') : []
   const hideLegacy = legacyEntrypointsHidden(flagEnabled('hide_legacy_entrypoints'), managed || automatic)
   const noteLegacy = (action: 'plan_adjust' | 'collection' | 'export_confirm') => trackLegacyEntry({ legacy_action: action }, flagAssigned('hide_legacy_entrypoints'))
   const failedCode = workspace.analysis?.error_code || workspace.generation?.error_code
   const sourceUnusable = workspace.analysis?.status === 'failed' && sourceFailure(failedCode)
   const cookieRecovery = workspace.analysis?.status === 'failed' && browserCookieRecovery(failedCode, workspace.analysis?.error)
-  const canRetryAnalysis = automatic ? !workspace.output_variants?.length : !(workspace.drafts.length || project.clips?.length || project.collections?.length || workspace.jobs?.some(job => job.status === 'completed'))
+  const canRetryAnalysis = reviewConfigured || (automatic ? !variants.length : !(workspace.drafts.length || project.clips?.length || project.collections?.length || workspace.jobs?.some(job => job.status === 'completed')))
   const whisperSettings = workspace.analysis?.status === 'failed' && !sourceUnusable && failureSettings(failedCode).label === '打开转写设置' ? failureSettings(failedCode) : null
   const recoveryAction = failureAction(failedCode)
   const installTranscription = isTranscriptionInstall(recoveryAction) ? recoveryAction : null
@@ -74,6 +100,15 @@ export default function StudioResults({ project, children, onCreateCollection, o
       : workspace.generation?.status === 'failed' ? t(sourceUnusable ? '这个素材无法使用' : '这次制作未完成') : t('AI 正在按所选平台制作成片。')
   const variantDraft = (draftId: string) => workspace.drafts.find(draft => draft.id === draftId)
   const variantJob = (jobId?: string) => workspace.jobs.find(job => job.job_id === jobId)
+  const refreshReview = (rows?: OutputVariant[]) => {
+    if (rows?.length) {
+      const withdrawnDrafts = new Set(rows.filter(row => reviewDecision(row) === 'withdrawn').map(row => row.draft_id))
+      if (withdrawnDrafts.size) setNewlyWithdrawnJobs(previous => [...new Set([...previous, ...workspace.jobs
+        .filter(job => withdrawnDrafts.has(job.draft_id)).map(job => job.job_id)])])
+      setReviewUpdates(previous => ({ ...previous, ...Object.fromEntries(rows.map(row => [row.id, row])) }))
+    }
+    refresh()
+  }
   const latest = useRef(workspace)
   latest.current = workspace
   const [doneNote, setDoneNote] = useState<NoticeKind | null>(null)
@@ -101,7 +136,14 @@ export default function StudioResults({ project, children, onCreateCollection, o
   // A retry whose response was lost is still watched: the open generation attempt on the snapshot is the source.
   useEffect(()=>{workflow.adoptOpenAttempt(project.id, workspace)},[project.id, workspace.attempts])
   useEffect(()=>{if(workspace.analysis && workspace.analysis.status!=='running' && project.status!=='completed') onReload()},[workspace.analysis?.status])
-  const act = async (key: string, fn:()=>Promise<void>) => {setBusy(key);setActionError('');try{await fn();refresh()}catch(e){setActionError(t(errorText(e)))}finally{setBusy('')}}
+  const act = async (key: string, fn:()=>Promise<void>) => {
+    if (actionInFlight.current) return
+    actionInFlight.current = true
+    setBusy(key); setActionError('')
+    try { await fn(); refresh() }
+    catch (e) { setActionError(t(errorText(e))) }
+    finally { actionInFlight.current = false; setBusy('') }
+  }
   const [progressNow, setProgressNow] = useState(() => Date.now())
   const progressRun = workspace.analysis?.status === 'running' || workspace.jobs.some(job => job.status === 'queued' || job.status === 'running')
   useEffect(() => {
@@ -211,6 +253,14 @@ export default function StudioResults({ project, children, onCreateCollection, o
     })
     navigate('/')
   }
+  const outputCard = (variant: OutputVariant, legacyControls = true) => <OutputVariantCard
+    key={variant.id} projectId={project.id} variant={variant} draft={variantDraft(variant.draft_id)} job={variantJob(variant.render_job_id)}
+    billable={billable > 0} recommendation={{ recommended_template: workspace.generation?.recommended_template, accepted_recommendation: workspace.generation?.accepted_recommendation }}
+    onRetry={legacyControls ? () => act(`retry-${variant.id}`, async () => { await studioApi.retryOutputVariant(project.id, variant.id) }) : undefined}
+    onProduce={legacyControls ? () => act(`produce-${variant.id}`, async () => { await studioApi.produceOutputVariant(project.id, variant.id, variant.strategy_id) }) : undefined} />
+  const draftCard = (draft: Draft) => <DraftResultCard key={draft.id} projectId={project.id} draft={draft} jobs={workspace.jobs}
+    onEdit={() => navigate(`/project/${project.id}/studio/${draft.id}`)} allowExport={draft.origin === 'manual_clip' || !hideLegacy}
+    onExport={() => { noteLegacy('export_confirm'); setExporting(draft) }} onHistory={() => setHistory(true)} />
   return <div className="studio-results">
     {doneNote && <p className="studio-done-note" role="status">{t(noticeCopy(doneNote))}</p>}
     {showMorePlatform && genDone && <div className="studio-more-platform" role="status" data-testid="t1-more-platform">
@@ -227,9 +277,16 @@ export default function StudioResults({ project, children, onCreateCollection, o
         <Btn size="sm" variant="text" onClick={() => setShowFullImportTip(false)}>{t('知道了')}</Btn>
       </div>
     </div>}
-    {managed && !automatic && !hideLegacy && <div className="studio-row"><span className="studio-muted">{sourceDuration!=null?`${t('原素材 {{duration}}', { duration: fmtDuration(sourceDuration) })} · `:''}{workspace.analysis?.status==='awaiting_confirmation'?t("新制作方案待确认，已有结果保留。"):t("制作结果与编辑")}</span><Btn size="sm" disabled={workspace.analysis?.status==='running'} onClick={()=>{ noteLegacy('plan_adjust'); navigate(`/import/${project.id}`) }}>{workspace.analysis?.status==='awaiting_confirmation'?t("继续确认方案"):t("调整制作方案")}</Btn></div>}
-    {automatic && workspace.generation?.skipped?.map(item=><p key={item.strategy_id} className="studio-output-hint">{t('未生成 {{platform}}：{{reason}}', { platform: platformLabel(item.strategy_id), reason: t(item.reason) })}</p>)}
-    {!(workspace.analysis?.status==='awaiting_confirmation' && !workspace.drafts.length && !project.clips?.length && !project.collections?.length) && <Section title={t("剪辑与成片")} count={automatic ? (workspace.output_variants?.length || 0) : workspace.drafts.length+(project.clips?.length||0)+(project.collections?.length||0)} description={automatic ? generationDescription : visual?t("候选已整理为可编辑草稿；导出完成后，才能下载带包装的视频。"):t("切片与合集都在这里，可以直接下载，也可以另存为成片草稿。")} right={<div className="studio-actions"><Btn size="sm" onClick={()=>setHistory(true)}>{t("导出记录")}</Btn>{!managed && !hideLegacy && <Btn size="sm" onClick={()=>{ noteLegacy('collection'); onCreateCollection() }}>{t("新建合集")}</Btn>}</div>}>
+    {managed && !manualOnly && !automatic && !hideLegacy && <div className="studio-row"><span className="studio-muted">{sourceDuration!=null?`${t('原素材 {{duration}}', { duration: fmtDuration(sourceDuration) })} · `:''}{workspace.analysis?.status==='awaiting_confirmation'?t("新制作方案待确认，已有结果保留。"):t("制作结果与编辑")}</span><Btn size="sm" disabled={workspace.analysis?.status==='running'} onClick={()=>{ noteLegacy('plan_adjust'); navigate(`/import/${project.id}`) }}>{workspace.analysis?.status==='awaiting_confirmation'?t("继续确认方案"):t("调整制作方案")}</Btn></div>}
+    {(manualOnly || project.video_path || workspace.plan || workspace.drafts.length > 0) && <ManualClipPanel projectId={project.id} />}
+    {showVariants && workspace.generation?.skipped?.map(item=><p key={item.strategy_id} className="studio-output-hint">{t('未生成 {{platform}}：{{reason}}', { platform: platformLabel(item.strategy_id), reason: t(item.reason) })}</p>)}
+    {reviewFlow && reviewAttemptId && reviewRows.length > 0 && <CandidateReviewPanel
+      key={`${project.id}:${reviewAttemptId}`} projectId={project.id} reviewAttemptId={reviewAttemptId}
+      variants={reviewRows} drafts={workspace.drafts} onPreview={setPreview} onChanged={refreshReview} />}
+    {noCandidates && <Section id="section-review" title={t('本轮候选审核')} count={0} description={t('本次没有找到符合要求的候选。')}>
+      <Btn size="sm" onClick={() => navigate(`/import/${project.id}`)}>{t('调整制作方案')}</Btn>
+    </Section>}
+    {!(workspace.analysis?.status==='awaiting_confirmation' && !workspace.drafts.length && !project.clips?.length && !project.collections?.length) && <Section title={t(reviewFlow ? '本轮成片' : manualOnly ? '手剪草稿' : '剪辑与成片')} count={showVariants ? visibleVariants.length : workspace.drafts.length+(project.clips?.length||0)+(project.collections?.length||0)} description={manualOnly ? undefined : reviewFlow && (reviewRows.length > 0 || noCandidates) ? t('已确认的版本会出现在这里。') : showVariants ? generationDescription : visual?t("候选已整理为可编辑草稿；导出完成后，才能下载带包装的视频。"):t("切片与合集都在这里，可以直接下载，也可以另存为成片草稿。")} right={<div className="studio-actions"><Btn size="sm" onClick={()=>setHistory(true)}>{t("导出记录")}</Btn>{!manualOnly && !managed && !hideLegacy && <Btn size="sm" onClick={()=>{ noteLegacy('collection'); onCreateCollection() }}>{t("新建合集")}</Btn>}</div>}>
       {progress && <div className="ac-empty studio-processing">
         <div className="studio-progress" role="progressbar" aria-busy={progress.indeterminate || undefined} aria-valuenow={progress.indeterminate ? undefined : progress.percent} aria-valuemin={progress.indeterminate ? undefined : 0} aria-valuemax={progress.indeterminate ? undefined : 100} aria-valuetext={t(progress.label)}>
           <div className="studio-progress-track"><div className={`studio-progress-fill${progress.indeterminate ? ' studio-progress-fill--busy' : ''}`} style={progress.indeterminate ? undefined : { width: `${progress.percent}%` }} /></div>
@@ -262,18 +319,24 @@ export default function StudioResults({ project, children, onCreateCollection, o
           {!weakLocalTimelineFailure(failureInfo().error, failureInfo().error_code) && <Btn disabled={!!busy} onClick={()=>navigate('/settings?section=ai')}>{t("模型设置")}</Btn>}{!hideLegacy && <Btn disabled={!!busy} onClick={()=>{ noteLegacy('plan_adjust'); navigate(`/import/${project.id}`) }}>{t("调整制作方案")}</Btn>}
         </FailureActions></div>}
       {error && <div className="ac-empty"><b>{t("成片草稿加载失败")}</b>{t(error)}<Btn onClick={refresh}>{t("重试")}</Btn></div>}
-      <div className="ac-grid-3 studio-result-grid">{automatic ? [...(workspace.output_variants || [])].sort((a, b) => Number(a.status === 'on_demand') - Number(b.status === 'on_demand')).map(variant => <OutputVariantCard key={variant.id} projectId={project.id} variant={variant} draft={variantDraft(variant.draft_id)} job={variantJob(variant.render_job_id)} billable={billable > 0} recommendation={{ recommended_template: workspace.generation?.recommended_template, accepted_recommendation: workspace.generation?.accepted_recommendation }} onRetry={()=>act(`retry-${variant.id}`, async()=>{await studioApi.retryOutputVariant(project.id, variant.id)})} onProduce={()=>act(`produce-${variant.id}`, async()=>{await studioApi.produceOutputVariant(project.id, variant.id, variant.strategy_id)})}/>) : workspace.drafts.map(d => <DraftResultCard key={d.id} projectId={project.id} draft={d} jobs={workspace.jobs}
-        onEdit={()=>navigate(`/project/${project.id}/studio/${d.id}`)} allowExport={!hideLegacy} onExport={()=>{ noteLegacy('export_confirm'); setExporting(d) }} onHistory={()=>setHistory(true)} />)}{loaded && !automatic && children}</div>
-      {!loading&&!error&&!workspace.drafts.length&&!project.clips?.length&&!project.collections?.length&&workspace.analysis?.status!=='running'&&!sourceUnusable&&!cookieRecovery&&<div className="ac-empty"><b>{t("暂时没有可用成片")}</b>{managed?t("可以重试，或修改制作方案。"):t("可调整最低评分后重试内容处理。")}</div>}
+      <div className="ac-grid-3 studio-result-grid">{showVariants ? visibleVariants.map(variant => outputCard(variant, !reviewFlow))
+        : workspace.drafts.filter(draft => !manualOnly || draft.origin === 'manual_clip').map(draftCard)}{loaded && !showVariants && children}</div>
+      {!manualOnly&&!noCandidates&&!reviewRows.length&&!loading&&!error&&!workspace.drafts.length&&!project.clips?.length&&!project.collections?.length&&workspace.analysis?.status!=='running'&&!sourceUnusable&&!cookieRecovery&&<div className="ac-empty"><b>{t("暂时没有可用成片")}</b>{managed?t("可以重试，或修改制作方案。"):t("可调整最低评分后重试内容处理。")}</div>}
+    </Section>}
+    {historicalVariants.length > 0 && <Section title={t('历史成片')} count={historicalVariants.length}>
+      <div className="ac-grid-3 studio-result-grid">{historicalVariants.map(row => outputCard(row, false))}</div>
+    </Section>}
+    {manualDrafts.length > 0 && <Section title={t('手剪草稿')} count={manualDrafts.length}>
+      <div className="ac-grid-3 studio-result-grid">{manualDrafts.map(draftCard)}</div>
     </Section>}
     {actionError&&<p className="studio-error" role="alert">{actionError}</p>}
-    <details className="studio-details studio-source-details"><summary>{visual?t("高光片段"):t("来源片段")} <span className="ac-mono">{workspace.events.length+(project.clips?.length||0)}</span>{t("· 需要换镜头时再选")}</summary>
+    {!reviewFlow && !manualOnly && <details className="studio-details studio-source-details"><summary>{visual?t("高光片段"):t("来源片段")} <span className="ac-mono">{workspace.events.length+(project.clips?.length||0)}</span>{t("· 需要换镜头时再选")}</summary>
       {workspace.analysis?.coverage && <p className="studio-muted">{workspace.analysis.coverage.note} {t('全片初筛采样间隔约 {{seconds}} 秒。', { seconds: workspace.analysis.coverage.sample_interval.toFixed(1) })}</p>}
       {workspace.events.map(e=><div className="studio-source-row" key={e.id}><div><b>{e.label}</b><p className="studio-muted">{t('{{start}}–{{end}} 秒', { start: e.start.toFixed(1), end: e.end.toFixed(1) })} · {e.evidence}</p></div><div className="studio-actions"><Btn size="sm" onClick={()=>setPreview(e)}>{t("查看原片")}</Btn><Btn size="sm" disabled={!!busy} loading={busy===e.id} onClick={()=>act(e.id,async()=>{const d=await studioApi.eventDraft(project.id,e.id);navigate(`/project/${project.id}/studio/${d.id}`)})}>{t("用于新成片")}</Btn></div></div>)}
       {project.clips?.map(c=><div className="studio-source-row" key={c.id}><div><b>{c.generated_title||c.title}</b><p className="studio-muted">{c.start_time}–{c.end_time}</p></div><Btn size="sm" disabled={!!busy} loading={busy===c.id} onClick={()=>createLegacy(c)}>{t("用于新成片")}</Btn></div>)}
-    </details>
+    </details>}
     <details className="studio-details studio-source-details"><summary>{t("原素材")}</summary><video controls preload="none" className="studio-source-video" src={studioApi.source(project.id)}/></details>
-    <ExportHistory projectId={project.id} jobs={workspace.jobs} open={history} onClose={()=>setHistory(false)}/>
+    <ExportHistory projectId={project.id} jobs={workspace.jobs.map(job => newlyWithdrawnJobs.includes(job.job_id) ? { ...job, review_withdrawn: true } : job)} open={history} onClose={()=>setHistory(false)}/>
     <Dialog open={!!preview} title={preview?.label||t("原片")} onClose={()=>setPreview(null)}>{preview&&<video key={preview.id} controls preload="metadata" className="studio-source-video" src={`${studioApi.source(project.id)}#t=${preview.start},${preview.end}`}/>}<p className="studio-muted">{preview?.evidence}</p></Dialog>
     <Dialog open={!!exporting} title={t("导出成片")} onClose={()=>!busy&&setExporting(null)} description={t("按当前草稿设置渲染，完成后在导出记录下载。")} footer={<div className="studio-actions"><Btn disabled={!!busy} onClick={()=>setExporting(null)}>{t("关闭")}</Btn><Btn variant="cta" disabled={!!busy} loading={busy==='export'} onClick={()=>exporting&&act('export',async()=>{await studioApi.export(project.id,exporting.id,exporting.revision, exporting);setExporting(null);setHistory(true)})}>{t("确认导出")}</Btn></div>}><p>{exporting?.title}</p><p className="studio-muted">{exporting?.aspect==='portrait'?t("9:16 竖屏"):exporting?.aspect==='landscape'?t("16:9 横屏"):t("原画幅")} · MP4 · 30 fps</p>{actionError&&<p className="studio-error">{actionError}</p>}</Dialog>
   </div>

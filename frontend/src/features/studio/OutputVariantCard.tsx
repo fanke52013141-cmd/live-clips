@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { t } from '../../i18n'
 import { Btn, fmtDuration } from '../../ui'
@@ -17,6 +18,7 @@ import PublishKit from './PublishKit'
 import './quick-output.css'
 import { effectiveSubtitles } from './subtitleState'
 import { readableFailure, failureStep, BILLING_GUIDANCE } from './failureAction'
+import { subtitleRevisionCopy } from './subtitleRevisionCopy'
 
 const framingHints: Record<NonNullable<OutputVariant['framing']>, string> = {
   speaker: '已按说话人重新取景',
@@ -25,8 +27,9 @@ const framingHints: Record<NonNullable<OutputVariant['framing']>, string> = {
   full_frame_captions: '原片自带字幕，保留完整画面以免裁掉字幕',
 }
 
-export default function OutputVariantCard({ projectId, variant, draft, job, onRetry, onProduce, recommendation, billable }: { projectId: string; variant: OutputVariant; draft?: Draft; job?: RenderJob; onRetry: () => void; onProduce: () => void; recommendation?: { recommended_template?: VariantProperties['recommended_template']; accepted_recommendation?: boolean }; billable?: boolean }) {
+export default function OutputVariantCard({ projectId, variant, draft, job, onRetry, onProduce, recommendation, billable }: { projectId: string; variant: OutputVariant; draft?: Draft; job?: RenderJob; onRetry?: () => void; onProduce?: () => void; recommendation?: { recommended_template?: VariantProperties['recommended_template']; accepted_recommendation?: boolean }; billable?: boolean }) {
   const navigate = useNavigate()
+  const { i18n } = useTranslation()
   const [asking, setAsking] = useState(false)
   const [coverStamp, setCoverStamp] = useState(0)
   const showReason = useFlag('clip_reasons') === true
@@ -41,7 +44,9 @@ export default function OutputVariantCard({ projectId, variant, draft, job, onRe
     recommended_template: recommendation?.recommended_template,
     accepted_recommendation: recommendation?.accepted_recommendation,
   }
-  const completed = variant.status === 'completed' && job?.status === 'completed'
+  const completed = variant.status === 'completed' && job?.status === 'completed' && !job.review_withdrawn
+  const outdated = !!job?.subtitle_outdated
+  const deliverable = completed && !outdated
   const outroEnabled = job?.result?.outro_applied ?? job?.brand_outro ?? variant.branding.outro_enabled
   const failed = variant.status === 'failed'
   const onDemand = variant.status === 'on_demand'
@@ -54,21 +59,23 @@ export default function OutputVariantCard({ projectId, variant, draft, job, onRe
     setAsking(true)
   }
   return <article className="ac-card studio-output-card" aria-label={variant.post?.title || draft?.title || t('正在准备成片')}>
-    <div className="studio-variant-thumb" title={productionDetails}>{completed && variant.render_job_id ? <video className="studio-variant-video" controls preload="metadata" poster={variant.cover ? studioApi.variantCover(projectId, variant.id, coverStamp) : undefined} src={studioApi.video(projectId, variant.render_job_id)}/> : <span className="play">▷</span>}<span className="ac-tag ac-tag--tl">{platformLabel(variant.strategy_id)}</span>{duration > 0 && <span className="ac-tag ac-tag--br">{fmtDuration(duration)}</span>}{!completed && <span className="ac-tag studio-output-progress" role="status">{failed ? t('生成失败') : onDemand ? t('备选片段 · 需要时再生成') : variant.status === 'preparing' ? t('正在准备取景与包装') : job?.status === 'running' ? t('正在生成') : t('排队生成中')}</span>}</div>
+    <div className="studio-variant-thumb" title={productionDetails}>{deliverable && variant.render_job_id ? <video className="studio-variant-video" controls preload="metadata" poster={variant.cover ? studioApi.variantCover(projectId, variant.id, coverStamp) : undefined} src={studioApi.video(projectId, variant.render_job_id)}/> : <span className="play" aria-hidden>▷</span>}<span className="ac-tag ac-tag--tl">{platformLabel(variant.strategy_id)}</span>{duration > 0 && <span className="ac-tag ac-tag--br">{fmtDuration(duration)}</span>}{!completed && <span className="ac-tag studio-output-progress" role="status">{failed ? t('生成失败') : onDemand ? t('备选片段 · 需要时再生成') : variant.status === 'preparing' ? t('正在准备取景与包装') : job?.status === 'running' ? t('正在生成') : t('排队生成中')}</span>}</div>
     <div className="ac-card-body">
       {!variant.post && <h2 className="ac-card-title">{draft?.title || t('正在准备成片')}</h2>}
       {variant.trimmed_to_sec && <p className="studio-output-hint">{t('平台上限 {{seconds}} 秒，已在句子结束处截断', { seconds: variant.trimmed_to_sec })}</p>}
       {packagingHint && <p className="studio-output-hint">{packagingHint}</p>}
       {reason && <p className="studio-clip-reason">{reason.kind === 'evidence' ? reason.evidence : t(reason.key)}</p>}
-      <PublishKit projectId={projectId} variant={variant} analytics={analytics} coverStamp={coverStamp} onCoverChanged={() => setCoverStamp(Date.now())} onCopied={() => trackOutputShare(projectId, { share_target: 'copy_caption', ...analytics })} onCombined={() => { if (flagAssigned('publish_pack_v2')) trackOutputShare(projectId, { share_target: 'copy_and_save', ...analytics }) }}/>
+      {outdated && <p className="studio-output-hint" role="status">{subtitleRevisionCopy(i18n.language).revised}</p>}
+      <PublishKit projectId={projectId} variant={variant} deliveryDisabled={outdated} analytics={analytics} coverStamp={coverStamp} onCoverChanged={() => setCoverStamp(Date.now())} onCopied={() => trackOutputShare(projectId, { share_target: 'copy_caption', ...analytics })} onCombined={() => { if (flagAssigned('publish_pack_v2')) trackOutputShare(projectId, { share_target: 'copy_and_save', ...analytics }) }}/>
       {failed && <p className="studio-output-hint studio-error">{t(failureStep(undefined, 'rendering', variant.error_code))}：{t(readableFailure(variant.error || job?.error, variant.error_code))}</p>}
       {failed && billable && <p className="studio-billing">{t(BILLING_GUIDANCE)}</p>}
       <div className="ac-card-foot"><div className="ac-card-actions">
         {draft && <Btn variant="text" onClick={() => navigate(`/project/${projectId}/studio/${draft.id}?variant=${encodeURIComponent(variant.id)}`)}>{t('预览与修改')}</Btn>}
-        {failed && <Btn variant="text" onClick={onRetry}>{t('重试这条')}</Btn>}
-        {onDemand && <Btn variant="text" onClick={onProduce}>{t('生成这条')}</Btn>}
-        {completed && variant.render_job_id && <Btn variant="text" onClick={() => navigate(outputVariantPublishPath(projectId, variant))}>{t('发布')}</Btn>}
-        {completed && variant.render_job_id && <StudioDownloadLink className="studio-output-download" projectId={projectId} jobId={variant.render_job_id} onSaved={downloaded} variant={analytics}/>}
+        {completed && draft && effectiveSubtitles(draft) && <Btn variant="text" onClick={() => navigate(`/project/${projectId}/studio/${draft.id}?variant=${encodeURIComponent(variant.id)}&subtitles=1`)}>{subtitleRevisionCopy(i18n.language).title}</Btn>}
+        {failed && onRetry && <Btn variant="text" onClick={onRetry}>{t('重试这条')}</Btn>}
+        {onDemand && onProduce && <Btn variant="text" onClick={onProduce}>{t('生成这条')}</Btn>}
+        {deliverable && variant.render_job_id && <Btn variant="text" onClick={() => navigate(outputVariantPublishPath(projectId, variant))}>{t('发布')}</Btn>}
+        {deliverable && variant.render_job_id && <StudioDownloadLink className="studio-output-download" projectId={projectId} jobId={variant.render_job_id} onSaved={downloaded} variant={analytics}/>}
       </div></div>
       {asking && <OutputFeedback projectId={projectId} variant={analytics} onDone={() => setAsking(false)}/>}
     </div>

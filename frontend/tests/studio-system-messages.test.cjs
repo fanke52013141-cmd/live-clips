@@ -2,19 +2,22 @@ const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs'),path=require('node:path'),ts=require('typescript')
 const { runInSandbox } = require('./vm-sandbox.cjs')
+const { loadTs } = require('./load-ts.cjs')
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server'),{createInstance}=require('i18next')
 const langs=['zh','en','ja','ko','es','pt','ru','fr']
 const catalogs=Object.fromEntries(langs.map(l=>[l,require('../src/i18n/locales/'+l+'.json')]))
 const root=path.resolve(__dirname,'../src/features/studio')
+const revisionCopy=loadTs(path.join(root,'subtitleRevisionCopy.ts'))
 function history(i18n){
  const exports={}
  const mocks={
   'react/jsx-runtime':require('react/jsx-runtime'),
-  'react-i18next':{useTranslation:()=>({t:s=>i18n.t(s)})},
+  'react-i18next':{useTranslation:()=>({t:s=>i18n.t(s),i18n})},
   '../../i18n':{t:s=>i18n.t(s),getLocale:()=>i18n.language},
   '../../ui':{Dialog:p=>React.createElement('section',null,p.children),ProgressLine:()=>null},
-  'react-router-dom':{Link:p=>React.createElement('a',null,p.children)},
-  './StudioDownloadLink':{default:()=>null},
+  'react-router-dom':{Link:p=>React.createElement('a',{href:p.to},p.children)},
+  './StudioDownloadLink':{default:p=>React.createElement('a',{'data-export-download':p.jobId})},
+  './subtitleRevisionCopy':revisionCopy,
  }
  runInSandbox(ts.transpileModule(fs.readFileSync(path.join(root,'ExportHistory.tsx'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText,{exports,require:id=>{assert.ok(mocks[id],id);return mocks[id]}})
  return exports.default
@@ -33,6 +36,11 @@ test('export history renders localized server warnings/restart errors in all eig
   assert.ok(html.includes(catalogs[lang][title]),lang+' warning')
   assert.ok(html.includes(catalogs[lang][restart].replaceAll("'", '&#x27;')),lang+' restart')
   assert.ok(html.includes(unknown),lang+' diagnostics preserved')
+  const stale=renderToStaticMarkup(React.createElement(History,{open:true,onClose(){},projectId:'p',
+   jobs:[{...base,job_id:'stale',status:'completed',subtitle_outdated:true}]}))
+  const warning=renderToStaticMarkup(React.createElement('span',null,revisionCopy.subtitleRevisionCopy(lang).revised))
+  assert.ok(stale.includes(warning.slice(6,-7)),lang+' changed subtitle warning')
+  assert.doesNotMatch(stale,/data-export-download|\/publish\/studio-/)
  }
 })
 test('all backend processing stages have translations in eight catalogs',()=>{

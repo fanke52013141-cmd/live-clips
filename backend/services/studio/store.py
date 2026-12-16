@@ -751,13 +751,14 @@ def interrupted_run(data):
     # (previous in-memory recovery) while generation is still in production and the
     # project index stays processing forever across restarts.
     if (isinstance(generation, dict) and generation.get('status') in ('screening', 'production')
-            and generation.get('auto_start')
+            and (generation.get('auto_start') or generation.get('review_before_render'))
             and not (isinstance(analysis, dict) and analysis.get('status') == 'running'
                      and analysis.get('instance') == INSTANCE)):
         return True
     # A finished screening/production always replaces the running analysis, so only a
     # render whose last variant settled without settling the generation is left here.
-    if not isinstance(generation, dict) or generation.get('status') != 'rendering' or not generation.get('auto_start'):
+    if (not isinstance(generation, dict) or generation.get('status') != 'rendering'
+            or not (generation.get('auto_start') or generation.get('review_before_render'))):
         return False
     if isinstance(analysis, dict) and analysis.get('status') == 'running' and analysis.get('instance') == INSTANCE:
         return False  # owned by this process: still running
@@ -876,11 +877,17 @@ def settle_generation(data):
     attempt's outputs plus those a variant retry redid. An older round's failure neither taints nor completes
     this round. No attempt record -> the whole workspace. An attempt that stamped nothing is not settled here."""
     from backend.services.studio import attempts
+    generation = data.get('generation') or {}
+    review = bool(generation.get('review_before_render'))
+    if review and generation.get('status') != 'rendering':
+        return  # the human gate is not a render attempt, including when it's empty
     scope = attempts.round_outputs(data)
     if scope == []:
         return  # this attempt stamped nothing; do not record it completed from other rounds
     pool = data['output_variants'] if scope is None else scope
     variants = [item for item in pool if item['status'] != 'on_demand']
+    if review and not variants:
+        return  # never convert pending candidates to a rendering failure
     if all(item['status'] in ('completed', 'failed') for item in variants):
         completed = [item for item in variants if item['status'] == 'completed']
         outcome = 'completed' if completed and len(completed) == len(variants) else 'partial' if completed else 'failed'
@@ -965,10 +972,11 @@ def settle_attempt(data, kind='finish', previous=None, **kw):
         return True
     if kind == 'screen':
         analysis = data.get('analysis') if isinstance(data.get('analysis'), dict) else {}
-        if analysis.get('status') == 'failed' and (not generation or not generation.get('auto_start') or terminal):
+        managed = generation and (generation.get('auto_start') or generation.get('review_before_render'))
+        if analysis.get('status') == 'failed' and (not managed or terminal):
             return False
         data['analysis'] = kw['failure']
-        if generation and generation.get('auto_start') and not terminal:
+        if managed and not terminal:
             generation.update(status='failed', error=kw['failure'].get('error'), error_code=kw['failure'].get('error_code'), finished_at=now(), **(kw.get('context') or {}))
         return True
     if kind == 'production':

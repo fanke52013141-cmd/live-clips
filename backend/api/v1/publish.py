@@ -10,7 +10,7 @@
     GET  /publish/upload-post/requests/{request_id}        直接按 request_id 查 Upload-Post
     GET  /publish/upload-post/{project_id}/records         这个项目提交过的发布记录
 
-桌面 / Docker / 脚本模式都可用（不依赖 check_desktop_mode）。
+桌面 / Docker / 脚本默认只导出本地文件。对外投稿和排期需要服务端显式开启。
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from backend.api.publish_policy import check_external_publish
+from backend.services.publish_policy import external_publish_enabled
 from backend.services import bilibili_publisher as bili
 from backend.services import cover as cover_svc
 from backend.services import upload_post_publisher as up
@@ -105,6 +107,7 @@ async def get_upload_post_config():
     cfg = up.load_config()
     return {
         "configured": cfg.configured,
+        "external_publish_enabled": external_publish_enabled(),
         "source": cfg.source,
         "api_key_masked": cfg.masked_key(),
         "user": cfg.user,
@@ -134,13 +137,14 @@ async def put_upload_post_config(body: UploadPostConfigBody):
     else:
         note = None
     return {"ok": True, "configured": cfg.configured, "source": cfg.source, "api_key_masked": cfg.masked_key(),
+            "external_publish_enabled": external_publish_enabled(),
             "user": cfg.user, "account": verified, "note": note}
 
 
 @router.delete("/upload-post/config")
 async def delete_upload_post_config():
     up.clear_config()
-    return {"ok": True, "configured": up.load_config().configured}
+    return {"ok": True, "configured": up.load_config().configured, "external_publish_enabled": external_publish_enabled()}
 
 
 @router.get("/upload-post/profiles")
@@ -153,6 +157,7 @@ async def get_upload_post_profiles():
 
 @router.post("/upload-post/{project_id}/clips/{clip_id}")
 async def start_upload_post_publish(project_id: str, clip_id: str, body: PublishBody):
+    check_external_publish()
     from backend.services.publish_export import PRESETS, load_clip_meta
     try:
         load_clip_meta(project_id, clip_id)
@@ -194,7 +199,7 @@ async def get_upload_post_request(request_id: str, project_id: str | None = None
 
 @router.get("/upload-post/{project_id}/records")
 async def list_upload_post_records(project_id: str):
-    return {"records": up.list_records(project_id)}
+    return {"records": up.list_records(project_id), "external_publish_enabled": external_publish_enabled()}
 
 
 @router.delete("/upload-post/{project_id}/records/{request_id}")
@@ -236,6 +241,7 @@ async def delete_bilibili_config():
 
 @router.post("/bilibili/{project_id}/clips/{clip_id}")
 async def start_bilibili_publish(project_id: str, clip_id: str, body: BilibiliPublishBody):
+    check_external_publish()
     from backend.services.publish_export import load_clip_meta
     try:
         load_clip_meta(project_id, clip_id)
@@ -323,6 +329,12 @@ async def get_clip_cover(project_id: str, clip_id: str, platform: str = "bilibil
 
 @router.get("/covers/{project_id}/clips/{clip_id}/file")
 async def get_clip_cover_file(project_id: str, clip_id: str, platform: str = "bilibili"):
+    from backend.services.studio.publishing import PREFIX, validate_export_delivery
+    if clip_id.startswith(PREFIX):
+        try:
+            validate_export_delivery(project_id, clip_id)
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
     platform = cover_svc.normalize_platform(platform)
     path = cover_svc.cover_path(project_id, clip_id, platform)
     if not path.exists() or path.stat().st_size <= 0:

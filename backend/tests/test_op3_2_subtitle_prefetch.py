@@ -1,7 +1,6 @@
-"""OP-3.2 字幕预取：灰度开关、预取线程成功/失败/竞态、等待消费与回退。
+"""字幕预取：灰度开关、预取线程成功/失败/竞态、等待消费与回退。
 
-对应《docs/11-优化包实施方案》OP-3.2。生产侧消费点是
-`process_project_sync` 的 R3 断点（raw/input.srt 存在即跳过转写），
+生产侧消费点是 `process_project_sync` 的字幕断点（复用 raw/input.srt 时跳过转写），
 本文件覆盖预取模块自身的行为与等待语义。
 """
 
@@ -50,6 +49,7 @@ def _fake_transcribe(monkeypatch, tmp_path: Path, *, srt_text: str = "1\n00:00:0
         Path(output_path).write_text(srt_text, encoding='utf-8')
         return Path(output_path)
 
+    monkeypatch.setattr('backend.utils.download_recovery.extract_info_with_recovery', lambda *a, **k: {})
     monkeypatch.setattr('backend.utils.download_recovery.download_with_recovery', fake_download)
     monkeypatch.setattr('subprocess.run', fake_convert)  # worker 内局部 import subprocess，全局替换
     monkeypatch.setattr('backend.utils.speech_recognizer.generate_subtitle_for_video', fake_asr)

@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import tomllib
 import sys
 import tempfile
 import venv
@@ -45,8 +46,11 @@ def test_installed_wheel_loads_event_catalog():
         assert not work.is_relative_to(ROOT)
         source = work / "source"
         source.mkdir()
-        for name in ("pyproject.toml", "README.md"):
-            shutil.copy2(ROOT / name, source / name)
+        readme = Path(tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["readme"])
+        for name in ("pyproject.toml", readme):
+            target_path = source / name
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target_path)
         shutil.copytree(
             ROOT / "backend", source / "backend",
             ignore=shutil.ignore_patterns("__pycache__", "tests", "data", "logs", "*.pyc"),

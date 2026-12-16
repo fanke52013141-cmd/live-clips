@@ -163,6 +163,12 @@ test('later only dismisses the first-run overlay', async () => {
     assert.equal(host.querySelector('[role="dialog"]'), null)
     assert.equal(window.sessionStorage.getItem('autoclip.firstRunSetup.dismissed'), '1')
     assert.ok(statuses.every(value => value === true))
+    // The home page must leave manual cutting accessible without settings on a clean launch.
+    window.sessionStorage.removeItem('autoclip.firstRunSetup.dismissed')
+    await act(async () => { root.render(React.createElement(FirstRun, { key: 'manual-home', autoOpen: false })) })
+    assert.equal(host.querySelector('[role="dialog"]'), null)
+    await act(async () => { root.render(React.createElement(FirstRun, { key: 'manual-home', autoOpen: false, openRequest: 1 })) })
+    assert.ok(host.querySelector('[role="dialog"]'), 'an explicit request can still open setup')
     await act(async () => { root.unmount() })
   } finally {
     window.happyDOM.abort?.(); window.close()

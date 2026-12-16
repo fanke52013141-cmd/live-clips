@@ -3,6 +3,19 @@
 > 纪律：只认官方仓库一手 LICENSE 文件；二手文章/聚合站信息仅作线索，冲突时以官方为准。
 > 每次核实记录：日期、官方 URL、结论、集成义务。
 
+## 本仓自带的第三方文件
+
+首页的上游介绍已单独归档，但根目录的 [MIT 许可](../LICENSE) 和其中的 AutoClip Team 版权声明保持不变。许可应随源码或安装包分发，不能用 README 致谢代替。
+
+| 组件 | 仓内记录 | 分发提醒 |
+|---|---|---|
+| 字体及预览字体 | [字体目录](../backend/assets/fonts/)内各自的 OFL 文本，另见[片尾设计字体](../design/outro-v5/OFL.txt) | 打包时将字体和对应 OFL 文本随包附带。 |
+| Jieba 衍生词典 | [词典声明](../backend/assets/lexicon/zh_words-LICENSE.txt) | 保留对应的 MIT 许可及来源说明。 |
+| YuNet 检测模型 | [模型许可](../backend/assets/models/face_detection_yunet-LICENSE.txt) | 模型与其许可一同分发。 |
+| 内置访谈样例 | [样例 manifest](../backend/assets/example/manifest.json)记录原素材链接 | 原视频不是以本仓 MIT 自动授权；对外打包前确认可再分发，或替换成有授权的自有样例。 |
+
+随安装包或容器分发依赖时，需按**实际包含的成品**核对许可。项目中声明的 [pysrt 1.1.2](https://pypi.org/project/pysrt/1.1.2/) 标记为 GPLv3；[FFmpeg](https://ffmpeg.org/legal.html) 的许可取决于构建选项。此表记录核对范围，不表示已经通过对外安装包验收。
+
 ## capcut-mate（P2-6，2026-11-13 核实）
 
 - 官方仓库：https://github.com/Hommy-master/capcut-mate

@@ -1,0 +1,8 @@
+# Standalone SliceStudio demo runtime; not the main Web/desktop dependency set.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+sqlalchemy>=2,<3
+pydantic>=2,<3
+PyYAML>=6,<7
+jsonschema>=4.22,<5
+numpy>=1.26,<3

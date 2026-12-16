@@ -1,6 +1,8 @@
 """管线级剪辑测试（P2-2/P2-3：去气口三重判定真实音频/冷开场定位/失败自动跳过）。"""
+import sys
 import wave
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -178,12 +180,14 @@ def test_cold_open_locate_fail_auto_skip(env):
         assert mp4.meta["editlist"]["cold_open"] is None
 
 
-def test_l2_tts_pipeline_rank_gate(env):
+def test_l2_tts_pipeline_rank_gate(env, monkeypatch):
     """L2 管线全链路：rank 达门槛+注入 TTS → 混音成片；未达门槛 → 跳过。"""
     from studio.engines.hooks_tts import TtsHook
     from studio.engines.registry import default_factories
     from studio.models import StudioTask
 
+    # Exercise the real availability gate, but synthesize a WAV fixture offline.
+    monkeypatch.setitem(sys.modules, "edge_tts", ModuleType("edge_tts"))
     sf, settings, ctx, pid = env
     with sf() as s:
         c1 = s.execute(

@@ -1,7 +1,8 @@
 // 合规与发布页（前端批 F-5）：合规报告 / 留证包 / 平台发布包 / 剪映草稿导出。
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
-  Alert, Button, Card, Descriptions, Input, Select, Space, Table, Tag, message,
+  Alert, Button, Card, Descriptions, Input, Modal, Select, Space, Switch, Table, Tag, message,
 } from 'antd'
 import {
   studioApi, fmtMs,
@@ -10,6 +11,7 @@ import {
 
 const LICENSE_TAG: Record<string, { color: string; text: string }> = {
   ok: { color: 'green', text: '授权有效' },
+  self_declared: { color: 'blue', text: '用户自我声明（未核验）' },
   declaration_required: { color: 'orange', text: '需授权声明' },
   expired: { color: 'red', text: '授权过期' },
   scope_mismatch: { color: 'orange', text: '范围不符' },
@@ -17,13 +19,16 @@ const LICENSE_TAG: Record<string, { color: string; text: string }> = {
 }
 
 export default function StudioCompliancePage() {
+  const [params, setParams] = useSearchParams()
   const [projects, setProjects] = useState<StudioProject[]>([])
-  const [pid, setPid] = useState('')
+  const [pid, setPid] = useState(params.get('project') || '')
   const [presets, setPresets] = useState<Record<string, PlatformPreset>>({})
   const [platform, setPlatform] = useState('douyin')
   const [report, setReport] = useState<ComplianceReport | null>(null)
   const [packPlatforms, setPackPlatforms] = useState<string[]>(['douyin'])
   const [pack, setPack] = useState<PackReceipt | null>(null)
+  const [demoPack, setDemoPack] = useState(false)
+  const [packError, setPackError] = useState('')
   const [draftBase, setDraftBase] = useState('http://127.0.0.1:30000')
   const [draftReceipt, setDraftReceipt] = useState<Record<string, any> | null>(null)
   const [busy, setBusy] = useState('')
@@ -33,17 +38,20 @@ export default function StudioCompliancePage() {
     studioApi.platforms().then(setPresets).catch(() => undefined)
   }, [])
 
-  const loadReport = async (project: string, plat: string) => {
+  const loadReport = useCallback(async (project: string, plat: string) => {
     if (!project) return
     setBusy('report')
     try { setReport(await studioApi.compliance(project, plat)) }
     catch (e) { message.error(String(e)) }
     finally { setBusy('') }
-  }
+  }, [])
+
+  useEffect(() => {
+    void loadReport(pid, platform)
+  }, [pid, platform, loadReport])
 
   const onProject = (v: string) => {
-    setPid(v); setReport(null); setPack(null); setDraftReceipt(null)
-    loadReport(v, platform)
+    setPid(v); setParams({ project: v }); setReport(null); setPack(null); setDraftReceipt(null); setPackError('')
   }
 
   const doEvidence = async () => {
@@ -58,9 +66,29 @@ export default function StudioCompliancePage() {
 
   const doPack = async () => {
     setBusy('pack')
-    try { setPack(await studioApi.pack(pid, packPlatforms)) }
-    catch (e) { message.error(String(e)) }
+    setPack(null)
+    setPackError('')
+    try { setPack(await studioApi.pack(pid, packPlatforms, demoPack)) }
+    catch (e) { setPackError((e as Error).message) }
     finally { setBusy('') }
+  }
+
+  const doOwnership = () => {
+    Modal.confirm({
+      title: '确认自有素材声明',
+      content: `我确认拥有此素材的剪辑权和在 ${packPlatforms.map((p) => presets[p]?.name || p).join('、')} 的发布权。此声明由我提供，未经过平台或第三方核验。`,
+      okText: '确认并保存声明',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await studioApi.declareOwnership(pid, packPlatforms)
+          setPack(null)
+          setPackError('')
+          void loadReport(pid, platform)
+          message.success('自有素材声明已保存')
+        } catch (e) { message.error((e as Error).message) }
+      },
+    })
   }
 
   const doDraft = async () => {
@@ -82,7 +110,7 @@ export default function StudioCompliancePage() {
           />
           <Select
             style={{ width: 120 }} value={platform}
-            onChange={(v) => { setPlatform(v); loadReport(pid, v) }}
+            onChange={(v) => setPlatform(v)}
             options={Object.keys(presets).map((k) => ({ value: k, label: presets[k].name }))}
           />
           <Button disabled={!pid} loading={busy === 'report'} onClick={() => loadReport(pid, platform)}>
@@ -102,6 +130,9 @@ export default function StudioCompliancePage() {
             <Descriptions.Item label="授权">
               <Tag color={lic!.color}>{lic!.text}</Tag>
               {report.license.note || report.license.licensor || ''}
+              {!!report.license.platforms?.length && (
+                <div>范围：{report.license.platforms.map((p) => presets[p]?.name || p).join('、')}</div>
+              )}
             </Descriptions.Item>
             <Descriptions.Item label="生成时间">{report.generated_at}</Descriptions.Item>
           </Descriptions>
@@ -164,24 +195,43 @@ export default function StudioCompliancePage() {
       <Card size="small" title="平台发布包">
         <Space wrap>
           <Select
-            mode="multiple" style={{ minWidth: 280 }} value={packPlatforms} onChange={setPackPlatforms}
+            mode="multiple" style={{ minWidth: 280 }} value={packPlatforms}
+            onChange={(v) => { setPackPlatforms(v); setPack(null); setPackError('') }}
             options={Object.keys(presets).map((k) => ({ value: k, label: presets[k].name }))}
           />
+          <Space>
+            <Switch size="small" checked={demoPack}
+              onChange={(v) => { setDemoPack(v); setPack(null); setPackError('') }} aria-label="仅导出演示包" />
+            <span>仅导出演示包</span>
+          </Space>
+          {!demoPack && (
+            <Button disabled={!pid || packPlatforms.length === 0} onClick={doOwnership}>登记自有素材声明</Button>
+          )}
           <Button type="primary" disabled={!pid || packPlatforms.length === 0}
             loading={busy === 'pack'} onClick={doPack}>
-            构建发布包
+            {demoPack ? '构建演示包' : '构建正式发布包'}
           </Button>
           {pack && (
             <Button href={studioApi.artifactFileUrl(pack.artifact_id)} target="_blank">
-              下载 ZIP（{(pack.zip_bytes / 1024 / 1024).toFixed(1)} MB）
+              下载{pack.demo ? '演示' : '正式'} ZIP（{(pack.zip_bytes / 1024 / 1024).toFixed(1)} MB）
             </Button>
           )}
         </Space>
+        {demoPack && (
+          <Alert style={{ marginTop: 8 }} type="warning" showIcon
+            message="演示包仅供内部体验，必须使用含演示角标的可播放视频，不可发布。" />
+        )}
+        {packError && (
+          <Alert style={{ marginTop: 8 }} type="error" showIcon message={packError}
+            action={<Link to={`/studio/render?project=${encodeURIComponent(pid)}`}>返回渲染</Link>} />
+        )}
         {pack?.warnings.map((w, i) => (
           <Alert key={i} type="warning" showIcon style={{ marginTop: 8 }} message={w} />
         ))}
-        {pack && pack.warnings.length === 0 && (
-          <Alert type="success" style={{ marginTop: 8 }} message="无警告：画幅匹配、文案未超限" />
+        {pack && (
+          <Alert type={pack.demo ? 'warning' : 'success'} style={{ marginTop: 8 }}
+            message={`${pack.demo ? '演示包' : '正式发布包'}：${pack.clips} 条片段，${pack.platform_variants} 份平台成片`}
+            description="每次打包独立保存。撤回片段、更改授权或重做成片后，请重新打包。" />
         )}
       </Card>
 

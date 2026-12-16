@@ -75,7 +75,7 @@ export interface StudioArtifact {
 
 export interface RenderOptions {
   platform?: string
-  portrait?: boolean
+  demo?: boolean
   subtitles?: boolean
   debreath?: boolean
   filler_cut?: boolean
@@ -132,7 +132,7 @@ export interface ComplianceReport {
   project_id: string
   generated_at: string
   banned_words: { hits: Record<string, any>[]; wordlist_version: string }
-  license: { status: string; note?: string; licensor?: string }
+  license: { status: string; note?: string; licensor?: string; platforms?: string[] }
   artifacts: {
     artifact_id: string
     candidate_id: string | null
@@ -147,6 +147,8 @@ export interface ComplianceReport {
 export interface PackReceipt {
   platforms: string[]
   clips: number
+  platform_variants: number
+  demo: boolean
   zip_path: string
   zip_bytes: number
   warnings: string[]
@@ -247,10 +249,15 @@ export const studioApi = {
       method: 'POST',
       body: JSON.stringify({ platform: platform || null }),
     }),
-  pack: (pid: string, platforms: string[]) =>
+  pack: (pid: string, platforms: string[], demo = false) =>
     req<PackReceipt>(`/studio/projects/${pid}/pack`, {
       method: 'POST',
-      body: JSON.stringify({ platforms }),
+      body: JSON.stringify({ platforms, demo }),
+    }),
+  declareOwnership: (pid: string, platforms: string[]) =>
+    req<{ status: 'self_declared'; platforms: string[]; license_id: string }>(`/studio/projects/${pid}/ownership`, {
+      method: 'POST',
+      body: JSON.stringify({ platforms, confirmed: true }),
     }),
   platforms: () => req<Record<string, PlatformPreset>>('/studio/platforms'),
   draft: (pid: string, body: { base_url: string; video_urls?: Record<string, string>; portrait?: boolean }) =>

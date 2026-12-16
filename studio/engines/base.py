@@ -125,6 +125,8 @@ class RenderPlan:
     broll_image: str | None = None  # L3 生图 → 片头 2s 静帧 B-roll
     hook_video: str | None = None  # L4 生视频 → 片头冷开场（替代原生 cold_open）
     aigc_badge: bool = False  # AI 内容显式角标（全程「AI生成」）
+    frame_size: tuple[int, int] | None = None  # 平台画布；None 兼容独立引擎调用
+    demo_watermark: bool = False
 
 
 @dataclass(frozen=True)

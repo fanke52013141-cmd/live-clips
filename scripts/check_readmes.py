@@ -9,6 +9,8 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM_README_DIR = Path("docs/upstream/autoclip")
+CURRENT_READMES = ("README.md", "README.studio.md")
 FILES = (
     "README.md", "README-EN.md", "README-JA.md", "README-KO.md",
     "README-ES.md", "README-PT.md", "README-RU.md", "README-FR.md",
@@ -72,7 +74,7 @@ def collect_links(content: str) -> list[str]:
 
 def main() -> int:
     errors = []
-    files = {name: ROOT / name for name in FILES}
+    files = {name: ROOT / UPSTREAM_README_DIR / name for name in FILES}
     baseline = None
     badge_baseline = None
     for name, path in files.items():
@@ -110,12 +112,25 @@ def main() -> int:
         if content.count("<details>") != content.count("</details>"):
             errors.append(f"{name}: unbalanced FAQ disclosure blocks")
 
-    for name in GUIDES:
+    for name in (*CURRENT_READMES, *GUIDES):
         path = ROOT / name
         if not path.is_file():
             errors.append(f"Missing guide: {name}")
             continue
-        links = collect_links(path.read_text(encoding="utf-8"))
+        content = path.read_text(encoding="utf-8")
+        links = collect_links(content)
+        if name in CURRENT_READMES:
+            if len(re.findall(r"^```", content, re.MULTILINE)) != 2 * len(FENCES.findall(content)):
+                errors.append(f"{name}: unbalanced code fences")
+            if any(marker in content for marker in (
+                "https://github.com/zhouxiaoka/autoclip/releases",
+                "git clone https://github.com/zhouxiaoka/autoclip",
+                "uvx autoclip-mcp",
+                "npx skills add zhouxiaoka/autoclip",
+                "trendshift.io/api/badge/",
+                "<!-- mcp-name:",
+            )):
+                errors.append(f"{name}: AutoClip installation or promotion belongs in the upstream archive")
         for link in links:
             if is_personal_contact_qr_ref(link):
                 errors.append(f"{name}: personal contact QR code is linked again")
@@ -131,7 +146,7 @@ def main() -> int:
     if errors:
         print("\n".join(errors))
         return 1
-    print(f"OK: {len(FILES)} READMEs and {len(GUIDES)} guides; local links and README consistency checked.")
+    print(f"OK: {len(CURRENT_READMES)} project READMEs, {len(FILES)} archived translations and {len(GUIDES)} guides checked.")
     return 0
 
 

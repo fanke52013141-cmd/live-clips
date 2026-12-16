@@ -33,6 +33,7 @@ from typing import Any
 import requests
 
 from backend.services.platform_strategy import default_strategy_for_transport
+from backend.services.publish_policy import ExternalPublishDisabled, require_external_publish
 
 logger = logging.getLogger(__name__)
 
@@ -384,6 +385,7 @@ def build_form(req: PublishRequest, platforms: list[str], user: str, title: str,
 def publish_clip(req: PublishRequest, config: UploadPostConfig | None = None,
                  session: requests.Session | None = None) -> dict[str, Any]:
     """导出成片（命中缓存则不重渲）→ POST /api/upload（async_upload=true）→ 返回 request_id。"""
+    require_external_publish()
     from backend.services.publish_export import ExportRequest, export_clip, load_clip_meta
 
     cfg = _require(config)
@@ -434,6 +436,8 @@ def publish_clip(req: PublishRequest, config: UploadPostConfig | None = None,
     headers = _headers(cfg)
     headers["Idempotency-Key"] = request_id
 
+    # A render may have taken minutes. Recheck before sending any video bytes.
+    require_external_publish()
     logger.info("Upload-Post 提交: clip=%s platforms=%s user=%s preset=%s file=%s",
                 req.clip_id, platforms, user, preset, video_path.name)
     with video_path.open("rb") as handle:
@@ -604,6 +608,7 @@ def _read_job(job_id: str) -> dict[str, Any] | None:
 
 
 def start_publish(req: PublishRequest) -> dict[str, Any]:
+    require_external_publish()
     job_id = str(uuid.uuid4())
     _remember_job({
         "job_id": job_id, "status": "queued", "project_id": req.project_id, "clip_id": req.clip_id,
@@ -619,6 +624,8 @@ def _run_job(job_id: str, req: PublishRequest) -> None:
     try:
         result = publish_clip(req)
         job.update(status="submitted", stage="submitted", request_id=result["request_id"], result=result)
+    except ExternalPublishDisabled as exc:
+        job.update(status="failed", stage="blocked", error=str(exc))
     except Exception as exc:
         logger.exception("Upload-Post 发布失败")
         job.update(status="failed", error=str(exc)[:500])

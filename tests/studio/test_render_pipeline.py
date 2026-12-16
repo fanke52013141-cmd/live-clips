@@ -189,7 +189,7 @@ def test_api_render_flow(env):
     # 采纳后渲染成功，产物可查
     pipe, result = _analyze(env)
     adopt_candidate(sf, result.candidate_ids[0], user="tester")
-    r = client.post(f"/studio/projects/{pid}/render", json={"portrait": False})
+    r = client.post(f"/studio/projects/{pid}/render", json={"platform": "bilibili"})
     assert r.status_code == 200
     for _ in range(100):
         t = client.get(f"/studio/projects/{pid}/task").json()

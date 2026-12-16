@@ -20,7 +20,7 @@ from backend.models.clip import Clip
 from backend.schemas.project import ProjectCreate, ProjectType
 from backend.services.project_service import ProjectService
 from backend.services.platform_strategy import list_platform_strategies
-from backend.services.studio import store, jobs, intelligence
+from backend.services.studio import store, jobs, intelligence, review_batch
 from backend.services.studio.models import Draft, CreateDraft, DuplicateDraft, ExportDraftRequest, RewriteRequest, Preferences, Language, Scene, ImportOptions, ConfirmPlan, AppendPlatformsRequest, PostCopy
 
 router = APIRouter()
@@ -245,8 +245,8 @@ async def import_visual(
     url: Optional[str] = Form(None),
     browser: Optional[Literal['chrome', 'edge', 'firefox', 'safari']] = Form(None),
     video: Optional[UploadFile] = File(None),
-    source_window_start: Optional[float] = Form(None, ge=0),
-    source_window_end: Optional[float] = Form(None, gt=0),
+    source_window_start: Optional[float] = Form(None, ge=0, allow_inf_nan=False),
+    source_window_end: Optional[float] = Form(None, gt=0, allow_inf_nan=False),
     features: str = Form(''),
     db: Session = Depends(get_db),
 ):
@@ -398,10 +398,19 @@ async def template_recommend(
 def workspace(project_id: str, db: Session = Depends(get_db)):
     project = project_or_404(project_id, db)
     from backend.services.studio import attempts
-    from backend.services.studio import pipeline_resume
-    data = attempts.public_workspace(call(store.recover, project_id))
+    from backend.services.studio import pipeline_resume, subtitle_revision
+    state = call(store.recover, project_id)
+    outdated = call(subtitle_revision.outdated_ids, project_id, state)
+    data = attempts.public_workspace(state)
+    data.pop('review_commands', None)  # private idempotency ledger
+    data['output_variants'] = [review_batch.public_variant(data, v) for v in data.get('output_variants') or []]
     resume_point = pipeline_resume.resume_point_for_project(project_id)
-    return {**data, 'resume_point': resume_point, 'material_origin': 'sample' if (project.processing_config or {}).get('example') else 'user', 'example_version': (project.processing_config or {}).get('example_version'), 'jobs': [{k: v for k, v in j.items() if k not in ('instance', 'snapshot')} for j in data['jobs']]}
+    jobs_view = [
+        {**{k: v for k, v in job.items() if k not in ('instance', 'snapshot')},
+         **({'subtitle_outdated': True} if job['job_id'] in outdated else {})}
+        for job in data['jobs']
+    ]
+    return {**data, 'resume_point': resume_point, 'material_origin': 'sample' if (project.processing_config or {}).get('example') else 'user', 'example_version': (project.processing_config or {}).get('example_version'), 'jobs': jobs_view}
 
 @router.get('/{project_id}/source-preview')
 def source_preview_status(project_id: str, db: Session = Depends(get_db)):
@@ -553,6 +562,13 @@ def correct_plan(project_id: str, body: ImportOptions, db: Session = Depends(get
             video = jobs.source(project_id)
             call(preflight.check, preflight.ResolvedInputs(video, video.parent / 'input.srt', entry='studio', goal=body.goal))
         previous_config = dict(project.processing_config or {})
+        previous_import = previous_config.get('smart_import') or {}
+        if isinstance(previous_import, dict) and previous_import.get('review_before_render'):
+            # Editing the recommendation doesn't change the chosen gate or
+            # silently reset platforms, instructions or the selected source window.
+            fields = body.model_fields_set
+            prefs = {**previous_import, **body.model_dump(include=fields)}
+            body = ImportOptions.model_validate({**prefs, 'auto_start': False, 'review_before_render': True})
         project.processing_config = {**previous_config, 'smart_import': body.model_dump()}
         db.commit()
         try:
@@ -608,8 +624,13 @@ def _variant_job(project_id: str, variant_id: str):
     if not variant:
         raise HTTPException(404, '成片版本不存在')
     job = next((j for j in state['jobs'] if j['job_id'] == variant.get('render_job_id')), None)
+    if (review_batch.managed(state, variant) and review_batch.decision(variant) != 'adopted') or (job and not review_batch.delivery_allowed(state, job)):
+        raise HTTPException(409, '这条候选未采纳或已撤回，不能下载')
     if not job or job['status'] != 'completed':
         raise HTTPException(409, '成片尚未生成')
+    from backend.services.studio.subtitle_revision import OUTDATED, is_job_outdated
+    if call(is_job_outdated, project_id, job):
+        raise HTTPException(409, OUTDATED)
     return variant, job
 
 
@@ -654,12 +675,15 @@ def update_output_variant_post(project_id: str, variant_id: str, body: PostCopy,
 
 
 @router.get('/{project_id}/output-variants/{variant_id}/kit')
-def output_variant_kit(project_id: str, variant_id: str, db: Session = Depends(get_db)):
+def output_variant_kit(project_id: str, variant_id: str, db: Session = Depends(get_db),
+                       job_id: str | None = Query(None, min_length=1, max_length=100)):
     from urllib.parse import quote
     from backend.services.platform_strategy import platform_strategy
     from backend.services.studio import publish_kit
     project_or_404(project_id, db)
     variant, job = _variant_job(project_id, variant_id)
+    if job_id is not None and job_id != job['job_id']:
+        raise HTTPException(409, '这次导出的版本已变更，请下载当前发布包')
     video = store.directory(project_id) / 'output' / 'studio' / f"{job['job_id']}.mp4"
     if not video.is_file():
         raise HTTPException(404, '成片文件已移除')
@@ -667,8 +691,16 @@ def output_variant_kit(project_id: str, variant_id: str, db: Session = Depends(g
     post = variant.get('post') or {'title': (job.get('result') or {}).get('title', '')}
     strategy = platform_strategy(variant['strategy_id'])
     path, name = publish_kit.kit_file(video, cover, post, strategy.label, english=strategy.audience_language == 'en')
-    return FileResponse(path, media_type='application/zip', headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}"},
+    return FileResponse(path, media_type='application/zip',
+                        headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}",
+                                 'Cache-Control': 'private, no-store'},
                         background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+@router.post('/{project_id}/review')
+def review_candidates(project_id: str, body: review_batch.ReviewCommand, db: Session = Depends(get_db)):
+    project_or_404(project_id, db)
+    return call(review_batch.execute, project_id, body)
 
 
 @router.post('/{project_id}/output-variants/{variant_id}/produce')
@@ -712,11 +744,24 @@ def event_draft(project_id: str, event_id: str, db: Session = Depends(get_db)):
     call(validate_draft, project_id, draft)
     return call(store.save_draft, project_id, draft, create=True)
 
+def _check_edit_mode(project_id: str, draft: Draft, *, rewrite=False, copy_language='source'):
+    """The persisted draft, not a submitted origin field, owns the no-model promise."""
+    saved = next((row for row in store.read(project_id)['drafts'] if row['id'] == draft.id), None)
+    if not saved:
+        raise HTTPException(404, '草稿不存在')
+    manual = saved.get('origin') == 'manual_clip'
+    if manual != (draft.origin == 'manual_clip'):
+        raise HTTPException(409, '不能更改手剪草稿的来源')
+    if manual and (rewrite or draft.language != 'source' or copy_language != 'source' or draft.packaging is not None):
+        raise HTTPException(409, '手剪草稿仅支持原语言，不调用模型')
+
+
 @router.put('/{project_id}/drafts/{draft_id}')
 def save(project_id: str, draft_id: str, body: Draft, db: Session = Depends(get_db)):
     project_or_404(project_id, db)
     if draft_id != body.id:
         raise HTTPException(422, '草稿 ID 不匹配')
+    _check_edit_mode(project_id, body)
     call(validate_draft, project_id, body)
     return call(store.save_draft, project_id, body)
 
@@ -725,6 +770,7 @@ def duplicate(project_id: str, draft_id: str, body: DuplicateDraft, db: Session 
     project = project_or_404(project_id, db)
     if draft_id != body.draft.id:
         raise HTTPException(422, '来源草稿 ID 不匹配')
+    _check_edit_mode(project_id, body.draft, copy_language=body.language)
     call(validate_draft, project_id, body.draft)
     result = call(store.duplicate_draft, project_id, body)
     project.processing_config = {**(project.processing_config or {}), 'studio_draft_count': len(store.read(project_id)['drafts'])}
@@ -734,8 +780,7 @@ def duplicate(project_id: str, draft_id: str, body: DuplicateDraft, db: Session 
 @router.post('/{project_id}/rewrite')
 def rewrite(project_id: str, body: RewriteRequest, db: Session = Depends(get_db)):
     project_or_404(project_id, db)
-    if not any(d['id'] == body.draft.id for d in store.read(project_id)['drafts']):
-        raise HTTPException(404, '草稿不存在')
+    _check_edit_mode(project_id, body.draft, rewrite=True)
     try:
         result = intelligence.text_json('你是剪辑文案编辑。按用户要求优化 title 和 hook，保持事实；依据仅限原文与镜头证据。不能声称已修改镜头、声音或视频，也不能承诺投放效果。返回 {"title":"...","hook":"..."}。', {'instruction': body.instruction, 'language': body.draft.language, 'title': body.draft.title, 'hook': body.draft.hook, 'scenes': [s.model_dump() for s in body.draft.scenes]})
         # (11:09): the model's own reply failed our checks -> MODEL / invalid_response, no raw text.
@@ -757,8 +802,10 @@ def subtitles(project_id: str, db: Session = Depends(get_db)):
     """Subtitle cues in seconds, for the editor's styled preview overlay."""
     from backend.pipeline.quality import to_seconds
     from backend.services.publish_export import _load_srt_entries
+    from backend.services.studio.subtitle_revision import active
     project_or_404(project_id, db)
-    entries = _load_srt_entries(project_id)
+    corrected = call(active, project_id)
+    entries = corrected.entries if corrected and corrected.changes else _load_srt_entries(project_id)
     return {'cues': [{'start': to_seconds(e['start_time']), 'end': to_seconds(e['end_time']), 'text': e.get('text', '')} for e in entries]}
 
 @router.get('/framing/status')
@@ -796,6 +843,10 @@ def export(project_id: str, draft_id: str, body: ExportDraftRequest | None = Non
     raw = next((d for d in state['drafts'] if d['id'] == draft_id), None)
     if not raw:
         raise HTTPException(404, '草稿不存在')
+    if any(v.get('draft_id') == draft_id and review_batch.managed(state, v)
+           and (review_batch.decision(v) != 'adopted' or v.get('status') != 'completed')
+           for v in state.get('output_variants') or []):
+        raise HTTPException(409, '请先在候选片段中生成这一条，再导出成片')
     if body and body.revision != raw['revision']:
         raise HTTPException(409, '草稿已在另一窗口更新，请重新加载后再导出')
     draft = Draft.model_validate(raw)
@@ -806,18 +857,37 @@ def export(project_id: str, draft_id: str, body: ExportDraftRequest | None = Non
         revision=draft.revision, aspect=draft.aspect,
     )
     if variant:
-        return call(jobs.export, project_id, draft, brand_outro=bool(variant.get('branding', {}).get('outro_enabled', True)), **jobs.template_export_kwargs(variant))
+        # Only an explicitly named platform can replace its output after a subtitle
+        # revision. Other editor exports remain independent history entries.
+        named = {'subtitle_replacement_variant': variant['id']} if body and body.variant_id == variant['id'] else {}
+        return call(jobs.export, project_id, draft, brand_outro=bool(variant.get('branding', {}).get('outro_enabled', True)),
+                    **jobs.template_export_kwargs(variant), **named)
     return call(jobs.export, project_id, draft)
 
 @router.get('/{project_id}/exports/{job_id}/video')
 def rendered_video(project_id: str, job_id: str, download: bool = False, db: Session = Depends(get_db)):
     project_or_404(project_id, db)
-    job = next((j for j in store.read(project_id)['jobs'] if j['job_id'] == job_id), None)
+    state = call(store.read, project_id)
+    job = next((j for j in state['jobs'] if j['job_id'] == job_id), None)
     if not job:
         raise HTTPException(404, '导出不存在')
+    if not review_batch.delivery_allowed(state, job):
+        raise HTTPException(409, '这条候选未采纳或已撤回，不能下载')
     if job['status'] != 'completed':
         raise HTTPException(409, '导出尚未完成')
+    from backend.services.studio.subtitle_revision import OUTDATED, is_job_outdated
+    if call(is_job_outdated, project_id, job):
+        raise HTTPException(409, OUTDATED)
     path = store.directory(project_id) / 'output' / 'studio' / f'{job_id}.mp4'
     if not path.is_file():
         raise HTTPException(404, '导出文件已移除')
-    return FileResponse(path, media_type='video/mp4', filename=path.name if download else None)
+    return FileResponse(path, media_type='video/mp4', filename=path.name if download else None,
+                        headers={'Cache-Control': 'private, no-store'})
+
+
+
+from .studio_manual import router as manual_cut_router  # noqa: E402
+from .studio_subtitles import router as subtitle_revision_router  # noqa: E402
+
+router.include_router(manual_cut_router)
+router.include_router(subtitle_revision_router)

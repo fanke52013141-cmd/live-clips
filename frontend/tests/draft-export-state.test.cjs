@@ -28,3 +28,7 @@ test('active re-export retains current download, and unordered histories are sor
  assert.equal(s.status,'rendering');assert.equal(s.active.job_id,'running');assert.equal(s.completed.job_id,'newest')
  assert.equal(JSON.stringify(jobs),snapshot)
 })
+test('withdrawn or superseded subtitles never produce a downloadable snapshot',()=>{
+ const jobs=[{...job('withdrawn','completed'),review_withdrawn:true},{...job('stale','completed'),subtitle_outdated:true}]
+ assert.equal(state(draft,jobs).completed,undefined)
+})

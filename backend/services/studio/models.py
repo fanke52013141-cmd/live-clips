@@ -42,7 +42,8 @@ class Scene(BaseModel):
 
     @model_validator(mode='after')
     def interval(self):
-        if self.end - self.start < .1:
+        # Decimal inputs such as 0.3 − 0.2 are just below 0.1 in binary.
+        if self.end - self.start < .1 - 1e-9:
             raise UserFacingError('片段至少需要 0.1 秒')
         return self
 
@@ -287,6 +288,8 @@ class OutputVariant(BaseModel):
     # on_demand: ranked below the automatic limit; framed, packaged and rendered when the user asks.
     # preparing: being framed and packaged for that request; it is queued for rendering only once ready.
     status: Literal['queued', 'running', 'completed', 'failed', 'on_demand', 'preparing'] = 'queued'
+    review_decision: Literal['pending', 'adopted', 'rejected', 'withdrawn'] | None = None
+    review_revision: int | None = Field(default=None, ge=1)
     render_job_id: str | None = Field(default=None, pattern=r'^[a-zA-Z0-9_-]+$', max_length=100)
     created_at: str = ''
     error: str | None = Field(default=None, max_length=700)
@@ -314,7 +317,7 @@ class OutputVariant(BaseModel):
 
 class SourceWindow(BaseModel):
     """Optional absolute range on the original source (seconds). T2 first-30-min window."""
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
     start: float = Field(default=0, ge=0)
     end: float = Field(gt=0)
 
@@ -346,7 +349,13 @@ class ImportOptions(BaseModel):
     @model_validator(mode='after')
     def unique_platforms(self):
         from backend.services.platform_strategy import normalize_platform_ids
-        self.platforms = normalize_platform_ids(self.platforms)
+        # Normalize values without marking omitted fields as submitted. /plan
+        # merges explicitly submitted fields into the existing import snapshot.
+        object.__setattr__(self, 'platforms', normalize_platform_ids(self.platforms))
+        # A request that explicitly asks for review must never start producing
+        # without confirmation, including older clients sending both flags.
+        if self.review_before_render:
+            object.__setattr__(self, 'auto_start', False)
         return self
 
 

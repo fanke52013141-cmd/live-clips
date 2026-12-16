@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 import sys
 import zipfile
 from pathlib import Path
@@ -171,8 +172,11 @@ def test_installed_wheel_loads_catalog_outside_the_repo(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     shutil.copytree(ROOT / "backend", source / "backend", ignore=shutil.ignore_patterns("__pycache__", "data", "logs"))
-    for name in ("pyproject.toml", "README.md", "LICENSE"):
-        shutil.copy2(ROOT / name, source / name)
+    readme = Path(tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["readme"])
+    for name in ("pyproject.toml", readme, "LICENSE"):
+        target_path = source / name
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, target_path)
     subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", str(wheel_dir), str(source)],
         check=True,

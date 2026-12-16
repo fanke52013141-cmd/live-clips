@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { message } from 'antd'
 import { t } from '../../i18n'
 import { Btn } from '../../ui'
-import { studioApi } from './api'
+import { studioApi, variantKitPath } from './api'
 import { copyText } from './outputShare'
 import { isDesktopDownload, saveLocalFile, saveStudioExport } from './nativeDownload'
 import type { OutputVariant, PostCopy } from './types'
@@ -20,7 +20,7 @@ export function postCaption(post: PostCopy) {
 }
 
 /** Ready-to-publish copy and cover of one output: read, edit, copy, export as a bundle, redo the cover with AI. */
-export default function PublishKit({ projectId, variant, analytics = {}, coverStamp, onCoverChanged, onCopied, onCombined }: { projectId: string; variant: OutputVariant; analytics?: VariantProperties; coverStamp: number; onCoverChanged: () => void; onCopied: () => void; onCombined?: () => void }) {
+export default function PublishKit({ projectId, variant, analytics = {}, coverStamp, onCoverChanged, onCopied, onCombined, deliveryDisabled = false }: { projectId: string; variant: OutputVariant; analytics?: VariantProperties; coverStamp: number; onCoverChanged: () => void; onCopied: () => void; onCombined?: () => void; deliveryDisabled?: boolean }) {
   // A saved edit shows right away: the workspace stops polling once every output is done.
   const [saved, setSaved] = useState<PostCopy | null>(null)
   useEffect(() => setSaved(null), [variant.post])
@@ -50,7 +50,7 @@ export default function PublishKit({ projectId, variant, analytics = {}, coverSt
     if (await copyText(postCaption(post))) { markOutputTaken(projectId); onCopied(); message.success(t('发布文案已复制')) }
     else message.error(t('复制失败，请稍后重试'))
   }
-  const kitPath = `/studio/${projectId}/output-variants/${variant.id}/kit`
+  const kitPath = variantKitPath(projectId, variant.id, variant.render_job_id)
   const coverUrl = studioApi.variantCover(projectId, variant.id, coverStamp)
   const noteCover = combined && variant.strategy_id === 'xiaohongshu'
   const saveCombined = async () => {
@@ -121,7 +121,7 @@ export default function PublishKit({ projectId, variant, analytics = {}, coverSt
       <div className="studio-post-actions"><Btn variant="text" onClick={() => { setDraft(post); setEditing(false) }}>{t('取消')}</Btn><Btn size="sm" loading={saving} onClick={() => void save()}>{t('保存')}</Btn></div>
     </div> : <>
       <div className="studio-post-body">
-        {variant.cover && <a className={`studio-post-cover${noteCover ? ' studio-post-cover--note' : LANDSCAPE.has(variant.strategy_id) ? ' studio-post-cover--wide' : ''}`} href={coverUrl} target="_blank" rel="noreferrer" title={t('查看封面')}>
+        {!deliveryDisabled && variant.cover && <a className={`studio-post-cover${noteCover ? ' studio-post-cover--note' : LANDSCAPE.has(variant.strategy_id) ? ' studio-post-cover--wide' : ''}`} href={coverUrl} target="_blank" rel="noreferrer" title={t('查看封面')}>
           <img src={coverUrl} alt={t('封面')}/>
         </a>}
         <div className="studio-post-text">
@@ -131,12 +131,12 @@ export default function PublishKit({ projectId, variant, analytics = {}, coverSt
         </div>
       </div>
       <div className="studio-post-actions">
-        {combined && variant.status === 'completed' && variant.render_job_id
+        {!deliveryDisabled && combined && variant.status === 'completed' && variant.render_job_id
           ? <Btn className="studio-pack-action" loading={packing} onClick={() => saveCombined()}>{t('复制文案并保存视频和封面')}</Btn>
           : <Btn variant="text" onClick={() => void copy()}>{t('复制发布文案')}</Btn>}
         <Btn variant="text" onClick={() => setEditing(true)}>{t('编辑文案')}</Btn>
-        {!combined && variant.status === 'completed' && <a className="studio-link" href={studioApi.variantKit(projectId, variant.id)} download onClick={event => void exportKit(event)}>{t('导出发布包')}</a>}
-        {variant.status === 'completed' && <Btn variant="text" loading={redesigning} onClick={() => void redesign()}>{t('AI 重新设计封面')}</Btn>}
+        {!deliveryDisabled && !combined && variant.status === 'completed' && variant.render_job_id && <a className="studio-link" href={studioApi.variantKit(projectId, variant.id, variant.render_job_id)} download onClick={event => void exportKit(event)}>{t('导出发布包')}</a>}
+        {!deliveryDisabled && variant.status === 'completed' && <Btn variant="text" loading={redesigning} onClick={() => void redesign()}>{t('AI 重新设计封面')}</Btn>}
       </div>
     </>}
   </div>

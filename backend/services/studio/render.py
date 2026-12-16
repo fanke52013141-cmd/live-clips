@@ -202,6 +202,24 @@ def _decoded_video_seconds(path, fps, expected) -> float:
     return frames / (fps if fps and fps > 0 else 30)
 
 
+def _confirmed_packaging(draft, track):
+    """Keep layout/decorations; replace the caption layer with the confirmed source text."""
+    from backend.services.studio.caption_layout import timed_screens
+    from backend.services.studio.models import PackagingCue
+
+    cues = []
+    for cue in track.cues:
+        start, end, text = cue['start'], cue['end'], cue['text']
+        if not any(start < scene.end and end > scene.start for scene in draft.scenes):
+            continue
+        pages = [(start, end, text, '')] if len(text) <= 600 else timed_screens(text, start, end, 24)
+        cues.extend(PackagingCue(start=a, end=b, text=line.replace('\\N', ' '))
+                    for a, b, line, _ in pages if b > a and line.strip())
+    return draft.model_copy(update={
+        'packaging': draft.packaging.model_copy(update={'cues': cues, 'highlights': [], 'emphasis': []}),
+    })
+
+
 def render_draft(project_id, video, draft: Draft, job_id, progress, *, brand_outro=False, html_template=None, html_fallback=None, features=None, safe_area='xiaohongshu', requested_template=None):
     info = _probe(video)
     validate_scenes(draft.scenes, info.get('duration', 0))
@@ -210,19 +228,30 @@ def render_draft(project_id, video, draft: Draft, job_id, progress, *, brand_out
         raise UserFacingError('无法读取原视频尺寸')
     w, h = int(w) // 2 * 2, int(h) // 2 * 2
     warnings = []
-    draft = recover_empty_packaging(project_id, draft, warnings)
+    from backend.services.studio import subtitle_revision
+    pack = draft.packaging
+    captions_enabled = pack.captions_enabled if pack else draft.subtitles
+    track = subtitle_revision.active(project_id) if captions_enabled else None
+    subtitle_stamp = track.stamp([(s.start, s.end) for s in draft.scenes]) if track else None
+    if subtitle_stamp and pack:
+        draft = _confirmed_packaging(draft, track)
+    else:
+        draft = recover_empty_packaging(project_id, draft, warnings)
     keep_audio = draft.original_audio and audio.has_audio(video)
     if draft.original_audio and not keep_audio:
         warnings.append('原素材没有音轨，本次导出无声')
     packaged = draft.packaging is not None
     # Template packaging carries its own captions and title; the legacy subtitle/title path stays off.
-    entries = _load_srt_entries(project_id) if draft.subtitles and not packaged else []
+    entries = (track.entries if subtitle_stamp else _load_srt_entries(project_id)) if draft.subtitles and not packaged else []
     # Only transmit the subtitle rows used by this draft, never unrelated transcript text.
     from backend.pipeline.quality import to_seconds
     entries = [e.copy() for e in entries if any(to_seconds(e['start_time']) < s.end and to_seconds(e['end_time']) > s.start for s in draft.scenes)]
     hook = '' if packaged else draft.hook
-    if draft.language != 'source' and (hook or entries) and _needs_translation(draft.language, hook, entries):
-        hook = _translate_hook_and_cues(draft.language, hook, entries, warnings)
+    # A manual confirmation chooses literal captions. Translation may still style the hook,
+    # but must not send, replace or re-time the confirmed text at render time.
+    translated_entries = [] if subtitle_stamp else entries
+    if draft.language != 'source' and (hook or translated_entries) and _needs_translation(draft.language, hook, translated_entries):
+        hook = _translate_hook_and_cues(draft.language, hook, translated_entries, warnings)
     font = resolve_cjk_font()
     if hook and draft.title_style not in title_art.STYLES and not font:
         raise UserFacingError('缺少中文字体，无法烧录开头文字，请安装 Noto Sans CJK')
@@ -232,18 +261,21 @@ def render_draft(project_id, video, draft: Draft, job_id, progress, *, brand_out
     project_cancellation.checkpoint(project_id)
     from backend.core.job_budget import pause_clip_job_budget
     with pause_clip_job_budget():
-        return _encode_draft(
+        result = _encode_draft(
             project_id, video, draft, job_id, progress, info, w, h, warnings, keep_audio,
             entries, hook, font, brand_outro=brand_outro, html_template=html_template,
             html_fallback=html_fallback, features=features, safe_area=safe_area,
-            requested_template=requested_template,
+            requested_template=requested_template, subtitle_stamp=subtitle_stamp,
         )
+        if subtitle_stamp:
+            result['subtitle_stamp'] = subtitle_stamp
+        return result
 
 
 def _encode_draft(
     project_id, video, draft, job_id, progress, info, w, h, warnings, keep_audio,
     entries, hook, font, *, brand_outro, html_template, html_fallback, features, safe_area,
-    requested_template,
+    requested_template, subtitle_stamp=None,
 ):
     """ffmpeg / HTML overlay wall clock. Paused from the clip-job model budget (P1 #8)."""
     packaged = draft.packaging is not None
@@ -259,6 +291,7 @@ def _encode_draft(
                 project_id, html_template, draft.packaging,
                 sum(audio.scene_duration(scene) for scene in draft.scenes),
                 features=features, safe_area=safe_area, scenes=draft.scenes,
+                **({'word_timing': [], 'transcript': []} if subtitle_stamp else {}),
             )
         except (project_cancellation.ProjectDeleted, project_cancellation.JobStopped):
             raise
@@ -297,7 +330,7 @@ def _encode_draft(
                         if hook and i == 0:
                             import textwrap
                             title.write_text('\n'.join(textwrap.wrap(hook, width=14)), encoding='utf-8')
-                        spec = {'layout': draft.layout, 'w': w, 'h': h}
+                        spec = {'layout': draft.layout, 'w': w, 'h': h, 'studio_safe_subtitles': True}
                         req = ExportRequest(project_id, draft.id, layout=draft.layout)
                         scene_overlay = overlay_path
                         if scene_overlay:

@@ -78,15 +78,20 @@ export interface QaCheck { checker: 'avsync' | 'face' | 'loudness' | 'jitter' | 
 export interface QaReport { schema_version: 1; mode: 'shadow'; duration_ms: number; checks: QaCheck[] }
 export interface RenderJob {
   job_id: string; draft_id: string; title: string; revision: number
-  status: 'queued' | 'running' | 'completed' | 'failed'; percent: number; created_at: string; error?: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; percent: number; created_at: string; error?: string
   brand_outro?: boolean
+  review_withdrawn?: boolean
+  subtitle_outdated?: boolean
   result?: { width: number; height: number; duration: number; warnings: string[]; outro_applied?: boolean; template_render?: { template?: string } }
   qa?: QaReport | null
 }
 export interface OutputVariant {
   id: string; draft_id: string; draft_revision: number; strategy_id: string; strategy_version: number
+  produced_by_attempt?: string
+  review_decision?: ReviewDecision
+  review_revision?: number
   branding: { outro_enabled: boolean; outro_version: string }
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'on_demand' | 'preparing'; render_job_id?: string; render_attempt_id?: string; preparation_run_id?: string; created_at: string; error?: string; error_code?: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'on_demand' | 'preparing' | 'cancelled'; render_job_id?: string; render_attempt_id?: string; preparation_run_id?: string; created_at: string; error?: string; error_code?: string
   trimmed_to_sec?: number
   framing?: 'speaker' | 'full_frame' | 'full_frame_pending' | 'full_frame_captions'
   /** Publish kit: copy written for this platform, and a cover designed (or AI-made) after the render. */
@@ -95,10 +100,21 @@ export interface OutputVariant {
   cover_job?: { job_id: string; status: 'queued' | 'running' | 'completed' | 'failed'; error?: string } | null
   qa?: QaReport | null
 }
+export type ReviewDecision = 'pending' | 'adopted' | 'rejected' | 'withdrawn'
+export type ReviewAction = 'adopt' | 'reject' | 'withdraw' | 'retry'
+export interface ReviewRequest {
+  review_attempt_id: string
+  action: ReviewAction
+  idempotency_key: string
+  variants: { variant_id: string; review_revision: number }[]
+}
+export interface ReviewReceipt { action: ReviewAction; variants: OutputVariant[] }
 export interface PostCopy { title: string; description: string; tags: string[] }
 export interface GenerationState {
   requested_platforms: string[]; branding: { outro_enabled: boolean; outro_version: string }
-  auto_start: boolean; status: 'screening' | 'awaiting_confirmation' | 'production' | 'rendering' | 'completed' | 'partial' | 'failed'; not_redone_failed_count?: number; attempt_id?: string
+  auto_start: boolean; status: 'screening' | 'awaiting_confirmation' | 'production' | 'awaiting_review' | 'no_candidates' | 'rendering' | 'completed' | 'partial' | 'failed'; not_redone_failed_count?: number; attempt_id?: string
+  review_before_render?: boolean
+  review_attempt_id?: string
   /** Runtime attribution; present after the LLM call starts (ETA history). */
   provider?: string
   created_at: string; skipped?: { strategy_id: string; reason: string }[]; error?: string; error_code?: string; completed_variant_count?: number
@@ -133,7 +149,7 @@ export function draftError(draft: Draft, sourceDuration?: number): string | null
   if (!draft.title.trim()) return '请填写成片标题'
   if (!draft.scenes.length) return '至少保留一个镜头'
   if (draft.scenes.length > 30) return '单条成片最多 30 个镜头'
-  if (draft.scenes.some(s => !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < 0 || s.end - s.start < .1)) return '镜头起止无效，每段至少 0.1 秒'
+  if (draft.scenes.some(s => !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < 0 || s.end - s.start < .1 - 1e-9)) return '镜头起止无效，每段至少 0.1 秒'
   if (sourceDuration !== undefined && draft.scenes.some(s => s.end > sourceDuration + .05)) return '镜头终点超出原视频时长'
   if (draftDuration(draft) > 1800) return '单条成片不能超过 30 分钟'
   return null
@@ -168,6 +184,8 @@ export interface SourceWindow { start: number; end: number }
 export interface ImportOptions {
   goal: 'auto' | Goal; language: Language; aspect: Draft['aspect'] | null
   duration: number | null; instruction: string
+  auto_start?: boolean
+  review_before_render?: boolean
   portrait_style?: 'auto' | 'interview' | 'podcast'
   html_template?: 'editorial' | 'street' | 'news' | 'cinema' | 'classic'
   source_window?: SourceWindow | null

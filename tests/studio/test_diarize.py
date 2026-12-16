@@ -2,8 +2,10 @@
 
 真实模型验收待下载批准（用户仅批准了 SeACo-Paraformer），此处为注入测试。
 """
+import sys
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -34,9 +36,11 @@ class FakeModel:
         return [self.segments]
 
 
-def test_available_model_not_downloaded():
-    ok, reason = CamppDiarizer().available(CTX)
-    assert not ok and "模型未下载" in reason
+def test_available_model_not_downloaded(tmp_path, monkeypatch):
+    # Model availability must not depend on an installed SDK or on the developer's cache.
+    monkeypatch.setitem(sys.modules, "funasr", ModuleType("funasr"))
+    ok, reason = CamppDiarizer(cache_dir=tmp_path).available(CTX)
+    assert not ok and "模型未下载" in reason and str(tmp_path) in reason
 
 
 def test_available_injected():

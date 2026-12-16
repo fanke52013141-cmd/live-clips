@@ -38,6 +38,14 @@ function renderResults(workspace, studioApi, cards) {
     if (name === './useWorkspace') return { useWorkspace: () => ({ workspace, loaded: true, loading: false, refresh() {} }) }
     if (name === './api') return { studioApi, errorText: String }
     if (name === './OutputVariantCard') return { default: props => { cards.push(props); return null } }
+    if (name === './CandidateReviewPanel') return loadTs(path.resolve(ROOT, '../src/features/studio/CandidateReviewPanel.tsx'), {
+      'react-i18next': moduleRequire('react-i18next'),
+      '../../i18n': moduleRequire('../../i18n'),
+      '../../ui': moduleRequire('../../ui'),
+      '../../analytics/workflow': { telemetryId: () => 'fixture-review' },
+      './api': moduleRequire('./api'),
+      './platformLabel': moduleRequire('./platformLabel'),
+    })
     if (name === '../../utils/llmFailure') return loadTs(path.resolve(ROOT, '../src/utils/llmFailure.ts'))
     if (name === '../../utils/timelineFailure') return loadTs(path.resolve(ROOT, '../src/utils/timelineFailure.ts'))
     if (name === './importReadiness') return loadTs(path.resolve(ROOT, '../src/features/studio/importReadiness.ts'))

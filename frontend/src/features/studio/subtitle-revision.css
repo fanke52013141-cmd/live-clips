@@ -1,0 +1,11 @@
+.studio-subtitle-controls{min-width:0;border:0;margin:0;padding:0}
+.studio-subtitle-fields,.studio-subtitle-cues{display:grid;gap:10px}
+.studio-subtitle-cues{max-height:min(38vh,350px);overflow:auto;padding-right:4px;margin-top:14px}
+.studio-subtitle-batch{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.studio-subtitle-batch input{flex:1 1 110px}
+.studio-subtitle-cue{display:grid;gap:6px;color:var(--ac-sub);font-size:12px}
+.studio-subtitle-controls input,.studio-subtitle-controls textarea{min-width:0;width:100%;border:1px solid var(--ac-line);border-radius:8px;padding:7px 9px;background:var(--ac-card);color:var(--ac-ink);font:inherit}
+.studio-subtitle-controls textarea{resize:vertical}
+.studio-subtitle-controls [aria-invalid=true]{border-color:var(--ac-error)}
+.studio-subtitle-pagination{margin-top:10px}
+.studio-subtitle-page-status{margin:8px 0;font-size:13px;color:var(--ac-sub)}
