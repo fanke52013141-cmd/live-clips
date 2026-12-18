@@ -462,17 +462,22 @@ def _native_llm_response(resp: Any, model: str) -> LLMResponse:
     raise error
 
 
+def _sdk_timeout(read: float):
+    """Use the same transport type as the pinned OpenAI SDK (not httpx.Timeout).
+
+    Other providers use the legacy httpx package. Never pass that package's
+    Timeout to the SDK's default httpx2 client, including on per-job retries.
+    """
+    from openai import Timeout
+    return Timeout(read, connect=min(LLM_CONNECT_TIMEOUT_SEC, read))
+
+
 def _budget_request_timeout(default_read: float):
     """Per-request read timeout while a clip job is running. ``None`` outside a job."""
     from backend.core.job_budget import clip_job_active, clip_job_read_timeout
     if not clip_job_active():
         return None
-    read = clip_job_read_timeout(default_read)
-    try:
-        import httpx
-        return httpx.Timeout(read, connect=min(LLM_CONNECT_TIMEOUT_SEC, read))
-    except ImportError:  # pragma: no cover
-        return read
+    return _sdk_timeout(clip_job_read_timeout(default_read))
 
 
 # OpenAI 官方的推理型号（o 系列、gpt-5 及以后）不认 max_tokens，返回 400 要求改用
@@ -535,11 +540,7 @@ class OpenAIProvider(LLMProvider):
         try:
             import openai
             client_kwargs = {"api_key": api_key, "max_retries": LLM_SDK_MAX_RETRIES}
-            try:
-                import httpx
-                client_kwargs["timeout"] = httpx.Timeout(LLM_READ_TIMEOUT_SEC, connect=LLM_CONNECT_TIMEOUT_SEC)
-            except ImportError:  # pragma: no cover - httpx ships with openai
-                client_kwargs["timeout"] = LLM_READ_TIMEOUT_SEC
+            client_kwargs["timeout"] = _sdk_timeout(LLM_READ_TIMEOUT_SEC)
             if self.base_url:
                 client_kwargs["base_url"] = self.base_url
                 http_client = make_openai_http_client(self.base_url)

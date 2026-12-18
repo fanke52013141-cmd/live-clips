@@ -2820,29 +2820,34 @@ def test_cloud_transcription_connection_failure_is_model_without_status(cloud_ad
 # --- ModelResponseInvalid: 200 + content failed our validation is MODEL (invalid_response) ---------------
 
 _INVALID_SITES = {
-    'backend/services/studio/intelligence.py': ('文字模型返回的内容不是有效 JSON', '视觉模型返回的候选格式无效', '模型返回重复候选标识',
-                                               '模型选段超出期望时长', '模型复核边界超出采样区间', '模型未返回成片方案'),
-    'backend/services/studio/subtitle_promo.py': ('推广方案格式无效', '推广方案引用了无效片段', '推广文案为空'),
-    'backend/utils/llm_client.py': ('无法从响应中解析出有效的JSON',),
+    'backend/services/studio/intelligence.py': {
+        '文字模型返回的内容不是有效 JSON': 1, '视觉模型返回的候选格式无效': 2,
+        '模型返回重复候选标识': 1, '模型选段超出期望时长': 2,
+        '模型复核边界超出采样区间': 2, '模型未返回成片方案': 1,
+    },
+    'backend/services/studio/subtitle_promo.py': {
+        '推广方案格式无效': 1, '推广方案引用了无效片段': 1, '推广文案为空': 1,
+    },
+    'backend/utils/llm_client.py': {'无法从响应中解析出有效的JSON': 2},
 }
 
 
 @pytest.mark.usefixtures('isolated__r22_415')
 def test_model_response_invalid_raise_sites():
-    """Every listed site raises the explicit type (intelligence 8 incl. refine + 2 duration sites, promo 3,
-    llm_client 2). Subtitle translation no longer raises: a short reply is retried, then source lines fill the gap."""
-    count = 0
-    for rel, needles in _INVALID_SITES.items():
+    """Both scan/refine validation and every other listed guard must classify as model errors."""
+    for rel, expected in _INVALID_SITES.items():
         tree = ast.parse((ROOT / rel).read_text(encoding='utf-8'))
+        seen = dict.fromkeys(expected, 0)
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)):
                 continue
             text = ast.unparse(node.exc)
-            if any(n in text for n in needles):
-                name = node.exc.func.id if isinstance(node.exc.func, ast.Name) else ast.unparse(node.exc.func)
-                assert name == 'ModelResponseInvalid', f'{rel}:{node.lineno}: {name}'
-                count += 1
-    assert count == 13, count
+            for needle in expected:
+                if needle in text:
+                    name = ast.unparse(node.exc.func)
+                    assert name == 'ModelResponseInvalid', f'{rel}:{node.lineno}: {name}'
+                    seen[needle] += 1
+        assert seen == expected, rel
 
 
 @pytest.mark.usefixtures('isolated__r22_415')

@@ -127,9 +127,7 @@ def test_pipeline_reports_the_cap_as_a_failed_timeout(tmp_path, monkeypatch):
 
 
 def test_openai_call_uses_the_remaining_budget_as_its_read_timeout(monkeypatch):
-    import sys
-    import types
-    import httpx
+    from openai import Timeout
     from backend.core import llm_providers as lp
 
     calls = []
@@ -146,15 +144,13 @@ def test_openai_call_uses_the_remaining_budget_as_its_read_timeout(monkeypatch):
         def __init__(self, **kwargs):
             self.chat = type("Chat", (), {"completions": Completions()})()
 
-    module = types.ModuleType("openai")
-    module.OpenAI = Client
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", Client)
     provider = lp.OpenAIProvider(api_key="sk-test", model_name="gpt-4o-mini", base_url="https://example.test/v1")
     with bound_clip_job(9):
         provider.call("hi")
     timeout = calls[0]["timeout"]
     assert calls[0]["stream"] is True
-    assert isinstance(timeout, httpx.Timeout)
+    assert isinstance(timeout, Timeout)
     assert timeout.read <= 9
 
 
