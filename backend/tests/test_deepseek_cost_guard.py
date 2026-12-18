@@ -1,7 +1,5 @@
 """DeepSeek thinking mode is on by default and bills reasoning as output tokens."""
 
-import sys
-import types
 from types import SimpleNamespace
 
 from backend.core.llm_providers import (
@@ -57,9 +55,7 @@ def _install_fake_openai(monkeypatch):
             self.kwargs = kwargs
             self.chat = SimpleNamespace(completions=Completions())
 
-    module = types.ModuleType("openai")
-    module.OpenAI = Client
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", Client)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     return calls
 

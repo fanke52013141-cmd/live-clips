@@ -70,7 +70,8 @@ const ProjectCard: React.FC<ProjectCardProps> = ({ project, onDelete, onRetry, o
   const navigate = useNavigate()
   const creative = project.settings?.creative || project.processing_config?.creative
   const isVisual = ['highlight', 'promo'].includes(creative?.goal)
-  const isManaged = isVisual || !!project.settings?.smart_import || !!project.processing_config?.smart_import
+  const isManual = !!(project.settings?.manual_clip || project.processing_config?.manual_clip)
+  const isManaged = isManual || isVisual || !!project.settings?.smart_import || !!project.processing_config?.smart_import
   const [videoThumbnail, setVideoThumbnail] = useState<string | null>(null)
   const [thumbnailLoading, setThumbnailLoading] = useState(false)
   const [isRetrying, setIsRetrying] = useState(false)
@@ -228,7 +229,7 @@ const ProjectCard: React.FC<ProjectCardProps> = ({ project, onDelete, onRetry, o
   const downloadProgress = readDownloadProgress(project)
   const isDownloading = isSourceDownloading(project)
   const awaitingConfirmation = project.status === 'pending' && !!(project.settings?.awaiting_confirmation || project.processing_config?.awaiting_confirmation)
-  const isImporting = project.status === 'pending' && !isDownloading && !awaitingConfirmation
+  const isImporting = project.status === 'pending' && !isManual && !isDownloading && !awaitingConfirmation
   // An automatic Studio run that ended failed/partial (including one interrupted by a restart,
   // RC156 #13) is regenerated from the project page (Studio retry → /studio/{id}/analyze, or
   // per-version retry), not by re-running the import screening.
@@ -428,16 +429,18 @@ const ProjectCard: React.FC<ProjectCardProps> = ({ project, onDelete, onRetry, o
               <span className="ac-card-title">{project.name}</span>
             </button>
           )}
-          {!weakLocalTimeline && (awaitingConfirmation ? (
+          {!weakLocalTimeline && (isManual && project.status === 'pending' ? (
+            <StatusDot tone="muted" label={t("草稿 · 待导出")} />
+          ) : awaitingConfirmation ? (
             <div className="ac-project-status"><StatusDot tone="muted" label={t("待确认制作类型")} /><Btn size="sm" onClick={() => navigate(`/import/${project.id}`)}>{t("查看建议")}</Btn></div>
           ) : isManaged && project.status === 'processing' ? (
             <StatusDot tone="accent" label={t("制作中 · 查看进度")} />
           ) : (
             <UnifiedStatusBar projectId={project.id} status={normalizedStatus} downloadProgress={progressPercent} />
           ))}
-          {normalizedStatus === 'completed' && (
+          {(normalizedStatus === 'completed' || (isManual && normalizedStatus === 'pending')) && (
             <div className="ac-project-counts ac-mono">
-              {isVisual ? t('成片草稿数量', { count: project.settings?.studio_draft_count || project.processing_config?.studio_draft_count || 0 }) : <>{t("切片数量", { count: project.total_clips || 0 })}<span> · </span>{t("合集数量", { count: project.total_collections || 0 })}</>}
+              {isVisual || isManual ? t('成片草稿数量', { count: project.settings?.studio_draft_count || project.processing_config?.studio_draft_count || 0 }) : <>{t("切片数量", { count: project.total_clips || 0 })}<span> · </span>{t("合集数量", { count: project.total_collections || 0 })}</>}
             </div>
           )}
           {weakLocalTimeline && (

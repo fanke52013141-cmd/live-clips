@@ -17,6 +17,7 @@ from studio.models import (
     StudioProject,
     StudioTask,
 )
+from studio.review_service import current_decisions
 
 # 保守内置词表 v1：广告法绝对化用语 + 站外导流敏感词。
 # 词表可项目级扩展；误报由人工审核台处置（lint 只报告不阻断）。
@@ -118,7 +119,7 @@ def license_check(
     if lic is None:
         return {"status": "broken_reference", "note": "授权台账引用不存在"}
     if lic.expires_at is not None:
-        exp = lic.expires_at if isinstance(lic.expires_at, date) else lic.expires_at.date()
+        exp = lic.expires_at.date() if isinstance(lic.expires_at, datetime) else lic.expires_at
         if exp < today:
             return {"status": "expired", "note": f"授权已过期: {exp}", "license_id": lic.id}
     scope = lic.scope or {}
@@ -126,7 +127,10 @@ def license_check(
     if platform and platforms and platform not in platforms:
         return {"status": "scope_mismatch",
                 "note": f"授权范围不含平台 {platform}", "license_id": lic.id}
-    return {"status": "ok", "license_id": lic.id, "licensor": lic.licensor}
+    result = {"status": "ok", "license_id": lic.id, "licensor": lic.licensor, "platforms": platforms}
+    if scope.get("type") == "self_declared":
+        result.update(status="self_declared", note="仅用户自我声明，平台或第三方未核验")
+    return result
 
 
 def _file_sha256(path: str) -> str | None:
@@ -171,7 +175,7 @@ def build_compliance_report(
         ).scalar_one_or_none()
         if trow:
             sentences = trow.sentences
-        adopted = [c for c in candidates if c.layer == "clips1" and c.adopted]
+        adopted = [c for c, _ in current_decisions(s, project_id, approved_only=True)]
         text_hits = []
         for c in adopted:
             text_hits.extend(lint_project_texts(c.title, c.caption, sentences))

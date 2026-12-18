@@ -1753,6 +1753,37 @@ test('#232: the model download dialog shows live progress, then continues the sa
   act(() => view.root.unmount())
 })
 
+test('先看 AI 方案 still requires review when a blocked transcription resumes', async () => {
+  const clock = fakeClock()
+  let report = check('whisper_model_downloading', { model: 'small' })
+  const went = []
+  const view = await render({ clock, navigate: to => went.push(to), readiness: thenReport(() => report),
+    speech: { getModels: async () => [{ name: 'small', status: 'downloading', downloadProgress: 42 }] },
+    importImpl: async body => {
+      assert.equal(body.get('auto_start'), 'false')
+      assert.equal(body.get('review_before_render'), 'true')
+      if (report !== READY) throw axios422({ code: 'whisper_model_downloading', message: 'test' })
+      return { project_id: 'review-p' }
+    },
+  })
+  try {
+    const material = 'https://youtube.com/watch?v=one'
+    await typeUrl(view.host, material)
+    await act(async () => button(view.host, '先看 AI 方案').click())
+    await act(async () => {}); await act(async () => {})
+    assert.equal(view.calls.length, 1)
+    assert.equal(view.host.querySelector('[role=progressbar]').getAttribute('aria-valuenow'), '42')
+    assert.deepEqual(went, [])
+    report = READY
+    await clock.advance(2000); await act(async () => {}); await act(async () => {})
+    assert.equal(view.calls.length, 2)
+    assert.equal(view.calls[1].get('url'), material)
+    assert.equal(view.calls[1].get('auto_start'), 'false')
+    assert.equal(view.calls[1].get('review_before_render'), 'true')
+    assert.deepEqual(went, ['/import/review-p'])
+  } finally { act(() => view.root.unmount()) }
+})
+
 test('R24 #232: a failed install offers retry (restarts it and waits again) and transcription settings', async () => {
   const clock = fakeClock()
   const installs = []

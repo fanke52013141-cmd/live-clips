@@ -6,6 +6,7 @@ import api from '../../services/api'
 import type { ImportReadiness } from './importReadiness'
 import { probeConfig } from './transcriptionRecovery'
 import { Draft, Workspace, RenderJob, Language, CandidateList, ImportOptions, Goal, AnalysisMode, AnalysisPreferences, SubtitleCue, FramingStatus, AutoFrameResult, PlatformStrategySummary, OutputVariant, PostCopy } from './types'
+import type { ReviewRequest, ReviewReceipt } from './types'
 import { noteWorkspaceCompletion } from './noticeRuntime'
 import { effectiveSubtitles } from './subtitleState'
 export type SourcePreview = { status: 'idle' | 'queued' | 'running' | 'completed' | 'failed'; version?: string; error?: string }
@@ -23,6 +24,9 @@ export function draftProperties(draft?: Partial<Draft>): Properties {
 type RetryReceipt = { attempt?: AttemptReceipt | null }
 /** One key per click: the same request re-sent returns the same receipt (backend idempotency). */
 const retryKey = () => `r-${telemetryId()}`
+/** Tie the publish bundle to an immutable render job so withdrawal cannot revive a saved link. */
+export const variantKitPath = (pid: string, variantId: string, jobId?: string) =>
+  `/studio/${pid}/output-variants/${variantId}/kit${jobId ? `?job_id=${encodeURIComponent(jobId)}` : ''}`
 
 export const studioApi = {
   preparePreview: (pid: string): Promise<SourcePreview> => api.post(`/studio/${pid}/source-preview`),
@@ -55,6 +59,7 @@ export const studioApi = {
   /* the install-recovery probe (probeConfig: one attempt, READINESS_TIMEOUT_MS, the round's
 signal); every HTTP answer (even a 500) is seen. */
   readinessProbe: (signal: AbortSignal): Promise<ImportReadiness> => api.get('/studio/readiness', probeConfig(signal)),
+  reviewCandidates: (pid: string, body: ReviewRequest): Promise<ReviewReceipt> => api.post(`/studio/${pid}/review`, body),
   capabilities: (): Promise<{ visual_analysis: boolean; visual_model: string }> => api.get('/studio/capabilities'),
   platformStrategies: (): Promise<{ strategies: PlatformStrategySummary[] }> => api.get('/studio/platform-strategies'),
   retryOutputVariant: (pid: string, variantId: string): Promise<OutputVariant> =>
@@ -66,7 +71,7 @@ signal); every HTTP answer (even a 500) is seen. */
       workflow.watchAttempt(pid, result.attempt, props)
     }, { ...workflow.context(pid), retry_kind: 'same' }).then(result => result.variant),
   variantCover: (pid: string, variantId: string, stamp = 0) => `${api.defaults.baseURL}/studio/${pid}/output-variants/${variantId}/cover?t=${stamp}`,
-  variantKit: (pid: string, variantId: string) => `${api.defaults.baseURL}/studio/${pid}/output-variants/${variantId}/kit`,
+  variantKit: (pid: string, variantId: string, jobId?: string) => `${api.defaults.baseURL}${variantKitPath(pid, variantId, jobId)}`,
   updateVariantPost: (pid: string, variantId: string, post: PostCopy): Promise<PostCopy> => observeStudioOperation('studio_post_save', () => api.put(`/studio/${pid}/output-variants/${variantId}/post`, post), undefined, workflow.context(pid)),
   redesignVariantCover: (pid: string, variantId: string): Promise<NonNullable<OutputVariant['cover_job']>> => observeStudioOperation('studio_cover_redesign', () => api.post(`/studio/${pid}/output-variants/${variantId}/cover/ai`), (job: NonNullable<OutputVariant['cover_job']>, props) => {
     workflow.watch('studio-cover', job.job_id, pid, undefined, props)

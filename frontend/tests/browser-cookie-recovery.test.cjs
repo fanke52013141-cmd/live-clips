@@ -240,6 +240,7 @@ test('#481 import review uses the same browser action for source_blocked', () =>
     '../../i18n': { t: value => value },
     'react-router-dom': { useNavigate: () => to => navigations.push(to), useParams: () => ({ id: 'p1' }) },
     '../../ui': { Btn: props => { buttons.push(props); return React.createElement('button', null, props.children) } },
+    '../../ui/PipelineSteps': { default: () => null },
     './useWorkspace': { useWorkspace: () => ({ workspace: { analysis: { status: 'failed', error_code: 'source_blocked', error: hint }, plan: null, drafts: [], events: [], jobs: [] }, error: '', refresh() {} }) },
     './api': { studioApi: {}, errorText: String },
     './PlanSummary': { default: () => null },
@@ -260,4 +261,29 @@ test('#481 import review uses the same browser action for source_blocked', () =>
   go.onClick()
   assert.deepEqual(navigations, ['/?focus=browser-cookies'])
   assert.equal(buttons.some(button => button.children === '重新识别' || button.children === '模型设置'), false)
+})
+
+test('review import retries persisted project settings, even with no plan snapshot', async () => {
+  const buttons = [], requests = []
+  const exports = loadStudio('ImportReview.tsx', {
+    'react-i18next': { useTranslation() {} },
+    '../../i18n': { t: value => value },
+    'react-router-dom': { useNavigate: () => () => {}, useParams: () => ({ id: 'p-review' }) },
+    '../../ui': { Btn: props => { buttons.push(props); return React.createElement('button', null, props.children) } },
+    '../../ui/PipelineSteps': { default: () => null },
+    './useWorkspace': { useWorkspace: () => ({ workspace: {
+      analysis: { status: 'failed', error_code: 'timeout', error: 'fixture' },
+      generation: { status: 'failed', review_before_render: true },
+    }, loaded: true, refresh() {} }) },
+    './api': { studioApi: { retry: async (...args) => requests.push(args) }, errorText: String },
+    './PlanSummary': { default: () => null },
+    './importReadiness': loadTs(path.join(studio, 'importReadiness.ts')),
+    './browserCookieRecovery': recovery,
+    './failureAction': loadTs(path.join(studio, 'failureAction.ts')),
+    './studio.css': {},
+  }, { URLSearchParams })
+  const { renderToStaticMarkup } = require('react-dom/server')
+  renderToStaticMarkup(React.createElement(exports.default))
+  await buttons.find(button => button.children === '重新识别').onClick()
+  assert.equal(JSON.stringify(requests), JSON.stringify([['p-review', { retry_kind: 'same' }]]))
 })

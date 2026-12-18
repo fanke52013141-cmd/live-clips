@@ -45,7 +45,7 @@ const OPTION_COPY: Record<FirstRunChoice, { title: () => string; detail: (name?:
  * First-launch chooser: 88API / Infistar / other providers. "Later" hides it for the session;
  * a blocked import can reopen it. One-click opens the sponsor site; deeplink write is L1.
  */
-export default function FirstRunSetup({ onStatus, openRequest = 0 }: { onStatus?: (needed: boolean) => void; openRequest?: number }) {
+export default function FirstRunSetup({ onStatus, openRequest = 0, autoOpen = true }: { onStatus?: (needed: boolean) => void; openRequest?: number; autoOpen?: boolean }) {
   const navigate = useNavigate()
   const m = useQuickConnect('home_setup')
   const { settings } = m
@@ -58,10 +58,11 @@ export default function FirstRunSetup({ onStatus, openRequest = 0 }: { onStatus?
   useEffect(() => { if (settings) onStatus?.(needed) }, [settings, needed])
   useEffect(() => {
     if (!needed) { setOpen(false); return }
+    if (!autoOpen) return
     let dismissed = false
     try { dismissed = sessionStorage.getItem(DISMISSED_KEY) === '1' } catch { /* restricted storage: just show it */ }
     if (!dismissed) setOpen(true)
-  }, [needed])
+  }, [needed, autoOpen])
   useEffect(() => { if (openRequest > 0 && needed) setOpen(true) }, [openRequest])
   const presentation = useRef('')
   const showing = open && needed && !!settings

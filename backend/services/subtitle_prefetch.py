@@ -1,15 +1,14 @@
-"""字幕预取（OP-3.2）：下载视频的同时，后台先用"音频小流"转出字幕。
+"""字幕预取：下载完整视频时并行处理独立音轨，不抢占已有字幕和限时任务。
 
-机制（《11-优化包实施方案》OP-3.2，来源 StreamCap 分段并行 + bili-shadowreplay
-"归档即回放源"的免等待思想）：
+机制：
 
 1. `maybe_start` 在视频下载开始前拉起一个守护线程——先 probe 平台字幕
    （有创作者字幕就不预取，避免白花一次 ASR），再用 yt-dlp 只拉音频轨
    （几百 MB 的视频 → 几十 MB 的 m4a），转 16 kHz mono wav 后交给现有
    转写服务（本地 Whisper / SenseVoice / 云端百炼均可），产出 `raw/input.srt`。
-2. 生产阶段（run_content → process_project_sync 的 R3 断点）本来就会在
+2. 生产阶段（run_content → process_project_sync 的字幕断点）会在
    `raw/input.srt` 存在时跳过转写——预取完成即"免费跳过"；未完成时由
-   `wait_for_prefetch` 等它收尾，失败则回退到对整段视频的普通转写。
+   `wait_for_prefetch` 等它收尾；指定时间段的任务直接使用区间转写。
 
 灰度与回退：`AUTOCLIP_SEGMENTED_IMPORT` 未开启时一切按原路径走；
 预取线程任何失败只写 marker、绝不影响下载与生产主流程。
@@ -82,10 +81,14 @@ def _pid_alive(pid: Any) -> bool:
 def _write_prefetch_srt(folder: Path, produced: Path, video: Optional[Path]) -> bool:
     """预取结果原子落盘：input.srt 已存在（用户附带/平台字幕先到）则丢弃预取结果。"""
     target = folder / 'input.srt'
-    if target.exists():
+    # Atomic create-if-absent: checking exists() then replacing can overwrite
+    # an attachment that lands in between. A failed link falls back to normal ASR.
+    try:
+        target.hardlink_to(produced)
+    except FileExistsError:
         produced.unlink(missing_ok=True)
         return False
-    produced.replace(target)
+    produced.unlink(missing_ok=True)
     try:
         from backend.services.studio import pipeline_resume
         metadata_dir = folder.parent / 'metadata'
@@ -108,12 +111,15 @@ def _prefetch_worker(project_id: str, folder: Path, url: str, browser: Optional[
         try:
             from backend.services.studio.jobs import _platform_subtitle_code, inspect_url
             info = inspect_url(url, browser)
-            if _platform_subtitle_code(info):
+            # inspect_url returns a summary, not yt-dlp's full subtitles map.
+            if info.get('has_manual_subtitle') or _platform_subtitle_code(info):
                 _write_status(folder, status='skipped', reason='platform_subtitle_available',
                               finished_at=time.time())
                 return
-        except Exception as error:  # noqa: BLE001 - probe 失败继续预取（宁可多花一次 ASR）
+        except Exception as error:  # noqa: BLE001 - 探测失败，等主下载判定字幕，避免多花一次 ASR
             logger.debug('prefetch subtitle probe failed: %s', type(error).__name__)
+            _write_status(folder, status='skipped', reason='subtitle_probe_failed', finished_at=time.time())
+            return
 
         # 2. 只拉音频轨（体积约为视频的 1/10，先到先转）
         audio_options = {
@@ -142,6 +148,11 @@ def _prefetch_worker(project_id: str, folder: Path, url: str, browser: Optional[
             raise RuntimeError(f'prefetch audio convert failed: {(convert.stderr or "")[-300:]}')
 
         # 4. 复用现有转写服务（本地/云端路由不变），进度沿用 SUBTITLE 的进度通道
+        if (folder / 'input.srt').is_file():
+            wav.unlink(missing_ok=True)
+            audio.unlink(missing_ok=True)
+            _write_status(folder, status='skipped', reason='subtitle_available', finished_at=time.time())
+            return
         from backend.utils.speech_recognizer import generate_subtitle_for_video
         from backend.utils.transcription_progress import reporting
         from backend.services.simple_pipeline_adapter import TranscriptionProgress
@@ -169,7 +180,8 @@ def _prefetch_worker(project_id: str, folder: Path, url: str, browser: Optional[
                       finished_at=time.time())
 
 
-def maybe_start(project_id: str, folder: Path, url: str, browser: Optional[str]) -> Optional[threading.Thread]:
+def maybe_start(project_id: str, folder: Path, url: str, browser: Optional[str],
+                *, source_window: Any = None) -> Optional[threading.Thread]:
     """视频下载开始前调用：灰度开启、无既有字幕、无重复预取时拉起守护线程。
 
     返回线程对象（测试可 join）；未启动返回 None。download() 不等待它。
@@ -179,6 +191,11 @@ def maybe_start(project_id: str, folder: Path, url: str, browser: Optional[str])
     folder = Path(folder)
     if (folder / 'input.srt').exists():
         return None  # 用户附带字幕已就位，无需预取
+    # New imports don't have a persisted plan yet. On retry also check the
+    # existing plan. Window-aware extraction belongs to the production adapter.
+    from backend.services.studio.pipeline_resume import plan_source_window
+    if source_window is not None or plan_source_window(project_id) is not None:
+        return None
     status = read_status(folder)
     if status and status.get('status') == 'running' and _pid_alive(status.get('pid')):
         return None  # 已有预取在跑（重试/重复导入），不叠加

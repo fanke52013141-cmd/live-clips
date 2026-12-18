@@ -19,6 +19,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 import qrcode
 
+from backend.api.publish_policy import check_external_publish
 from ...core.database import get_db
 from ...schemas.bilibili import (
     BilibiliAccountCreate, 
@@ -352,6 +353,7 @@ async def create_upload_task(
     upload_service: BilibiliUploadService = Depends(get_upload_service)
 ):
     """创建投稿任务 - 功能暂时禁用"""
+    check_external_publish()
     # 功能暂时禁用，返回开发中提示
     raise HTTPException(status_code=503, detail="B站上传功能正在开发中，敬请期待！")
     
@@ -381,6 +383,7 @@ async def retry_upload_task(
     upload_service: BilibiliUploadService = Depends(get_upload_service)
 ):
     """重试投稿任务"""
+    check_external_publish()
     try:
         success = upload_service.retry_upload_task(record_id)
         if success:

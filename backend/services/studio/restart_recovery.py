@@ -37,7 +37,7 @@ def reconcile_interrupted_projects(session_factory=None) -> list[str]:
             dead_instance = prior_analysis.get('instance')
             data = store.recover(project_id)  # explicit repair: persists the failed terminal
             generation = data.get('generation') or {}
-            if generation.get('auto_start'):
+            if generation.get('auto_start') or generation.get('review_before_render'):
                 sync_project_completion(project_id)
             elif status == ProjectStatus.PROCESSING and (data.get('analysis') or {}).get('status') == 'failed':
                 _fail_manual(session_factory, project_id, data['analysis'])

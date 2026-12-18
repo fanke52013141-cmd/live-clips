@@ -1482,7 +1482,18 @@ async def download_clip_export(project_id: str, job_id: str):
         raise HTTPException(status_code=404, detail="没有这个导出任务")
     if job.get("status") != "completed" or not (job.get("result") or {}).get("path"):
         raise HTTPException(status_code=409, detail="导出尚未完成")
+    from backend.services.studio import publishing, store, subtitle_revision
+    clip_id = job.get('clip_id') or ''
+    try:
+        if clip_id.startswith(publishing.PREFIX):
+            # A cached derivative is not permission to deliver a superseded Studio source.
+            publishing.validate_export_delivery(project_id, clip_id)
+        elif subtitle_revision.is_clip_export_outdated(project_id, job['result']):
+            raise store.ConflictError(subtitle_revision.OUTDATED)
+    except (FileNotFoundError, store.ConflictError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     path = Path(job["result"]["path"])
     if not path.exists():
         raise HTTPException(status_code=404, detail="导出文件不存在")
-    return FileResponse(path=str(path), media_type="video/mp4", filename=path.name)
+    return FileResponse(path=str(path), media_type="video/mp4", filename=path.name,
+                        headers={"Cache-Control": "private, no-store"})

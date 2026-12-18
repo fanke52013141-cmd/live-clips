@@ -17,11 +17,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from studio.export.capcut_mate import CapCutMateClient, DraftError
 from studio.models import (
     StudioArtifact,
-    StudioCandidate,
     StudioProject,
     StudioTranscript,
 )
 from studio.pipeline.editlist import Segment, remap_ms
+from studio.review_service import current_decisions
 
 
 def _remap_sentence_times(meta: dict, start_ms: int, end_ms: int) -> tuple[int, int] | None:
@@ -49,13 +49,7 @@ def export_draft(
         project = s.get(StudioProject, project_id)
         if project is None:
             raise DraftError(f"项目不存在: {project_id}")
-        adopted = s.execute(
-            select(StudioCandidate).where(
-                StudioCandidate.project_id == project_id,
-                StudioCandidate.layer == "clips1",
-                StudioCandidate.adopted.is_(True),
-            )
-        ).scalars().all()
+        adopted = [c for c, _ in current_decisions(s, project_id, approved_only=True)]
         if not adopted:
             raise DraftError("无可导出候选：请先采纳 clips1 并渲染成片")
         clips = [(c.id, c.start_ms, c.end_ms) for c in adopted]

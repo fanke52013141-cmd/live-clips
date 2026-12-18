@@ -7,7 +7,7 @@ import { Btn, Dialog, ProgressLine, Row, fmtDuration } from '../../ui'
 import { studioApi, errorText, type SourcePreview } from './api'
 import { useWorkspace } from './useWorkspace'
 import PlayerBar from './PlayerBar'
-import { CropPoint, Draft, Scene, SubtitleCue, languages, draftDuration, draftError, moveScene, applyCandidate, portraitDesign, cropAt, frameModeAt, patchShot } from './types'
+import { CropPoint, Draft, Scene, languages, draftDuration, draftError, moveScene, applyCandidate, portraitDesign, cropAt, frameModeAt, patchShot } from './types'
 import CandidatePicker from './CandidatePicker'
 import TitleArtwork from './TitleArtwork'
 import DraftVariantDialog from './DraftVariantDialog'
@@ -19,13 +19,18 @@ import { flagAssigned } from '../../analytics/flags'
 import { trackAutoChoiceOverridden } from '../../analytics/studio'
 import './studio.css'
 import { effectiveSubtitles } from './subtitleState'
+import SubtitleRevisionPanel from './SubtitleRevisionPanel'
+import { subtitleRevisionApi, type SubtitleRevision } from './subtitleRevisionApi'
+import { subtitleRevisionCopy } from './subtitleRevisionCopy'
+import { subtitleExportState } from './subtitleEdits'
 
 export default function StudioEditor() {
   const { id, draftId } = useParams()
   return <Editor key={`${id}:${draftId}`} projectId={id!} draftId={draftId!} />
 }
 function Editor({ projectId, draftId }: { projectId: string; draftId: string }) {
-  useTranslation()
+  const { i18n } = useTranslation()
+  const subtitleCopy = subtitleRevisionCopy(i18n.language)
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const variantId = searchParams.get('variant') || undefined
@@ -41,10 +46,11 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
   const [sourceDuration, setSourceDuration] = useState<number>()
   const [showVariant, setShowVariant] = useState(false)
   const [showExport, setShowExport] = useState(false)
+  const [showSubtitles, setShowSubtitles] = useState(searchParams.get('subtitles') === '1')
   const [showRendered, setShowRendered] = useState(false)
   const [playbackError, setPlaybackError] = useState(false)
   const [sourcePreview, setSourcePreview] = useState<SourcePreview>({status: 'idle'})
-  const [cues, setCues] = useState<SubtitleCue[]>([])
+  const [subtitleTrack, setSubtitleTrack] = useState<SubtitleRevision>()
   const [currentTime, setCurrentTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -52,7 +58,9 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
   const [framing, setFraming] = useState<FramingState>({ busy: false })
   useEffect(() => {
     const controller = new AbortController()
-    studioApi.subtitles(projectId, controller.signal).then(v => setCues(v.cues)).catch(() => setCues([]))
+    subtitleRevisionApi.read(projectId, controller.signal).then(track => {
+      if (!controller.signal.aborted) setSubtitleTrack(track)
+    }).catch(() => undefined)
     studioApi.framingStatus().then(status => setFraming(f => ({ ...f, status }))).catch(() => undefined)
     return () => controller.abort()
   }, [projectId])
@@ -87,7 +95,7 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
   /** Centre every scene's crop window on the speaker; scenes without a face keep their value. */
   const autoFrame = async (target?: Draft, trigger: 'auto' | 'manual' | 'portrait_preset' = 'manual') => {
     const base = target || draft
-    if (!base || framing.status?.status !== 'installed') return
+    if (!base || base.origin === 'manual_clip' || framing.status?.status !== 'installed') return
     setFraming(f => ({ ...f, busy: true, error: undefined }))
     try {
       const result = await studioApi.autoFrame(projectId, base, trigger)
@@ -132,7 +140,11 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
   const playLength = showRendered ? renderedDuration : scene ? scene.end - scene.start : 0
   const togglePlay = () => { const v = video.current; if (!v) return; if (v.paused) void v.play().catch(() => undefined); else v.pause() }
   const jobs = workspace.jobs.filter(j => j.draft_id === draftId)
-  const exportState = draft ? draftExportState(draft, jobs) : undefined
+  const platformJobId = workspace.output_variants?.find(variant => variant.id === variantId)?.render_job_id
+  const captionExports = subtitleExportState(jobs, subtitleTrack?.outdated_job_ids || [], platformJobId)
+  const exportState = draft ? draftExportState(draft, captionExports.eligible) : undefined
+  const subtitlesNeedExport = captionExports.stalePlatform
+    || (!exportState?.completed && jobs.some(job => job.revision === draft?.revision && captionExports.stale(job)))
   const currentJob = !dirty ? exportState?.completed || exportState?.failure : undefined
   const active = jobs.find(j => j.status === 'queued' || j.status === 'running')
 
@@ -143,7 +155,8 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
     setSaved(JSON.stringify(server))
     try {
       const cached = JSON.parse(localStorage.getItem(localKey) || 'null') as Draft | null
-      if (cached && cached.revision === server.revision && cached.id === server.id && !draftError(cached)) {
+      const correctMode = server.origin !== 'manual_clip' || (cached?.origin === 'manual_clip' && cached.language === 'source' && !cached.packaging)
+      if (cached && correctMode && cached.revision === server.revision && cached.id === server.id && !draftError(cached)) {
         setDraft(cached); setNotice("已恢复本机暂存的修改，请保存后导出"); return
       }
     } catch { /* A damaged local cache must never hide the server draft. */ }
@@ -187,18 +200,19 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
     })
   }
   const rewrite = async () => {
-    if (!draft || !instruction.trim()) return
+    if (!draft || draft.origin === 'manual_clip' || !instruction.trim()) return
     await perform('rewrite', async () => setSuggestion(await studioApi.rewrite(projectId, draft, instruction.trim())))
   }
   if (!draft) return <div className="ac-page"><button className="ac-back" onClick={() => navigate(`/project/${projectId}`)}>{t("‹ 返回项目")}</button><div className="ac-empty"><b>{loading ? t("加载成片草稿…") : t("无法打开草稿")}</b>{loadError || (!loading && t("草稿不存在或已移除"))}<Btn onClick={refresh}>{t("重试")}</Btn></div></div>
   const subtitlesOn = effectiveSubtitles(draft)
   const previewUrl = currentJob?.status === 'completed' ? studioApi.video(projectId, currentJob.job_id) : ''
-  const activeCue = cues.find(c => c.start <= currentTime && currentTime < c.end)
+  const activeCue = subtitleTrack?.cues.find(c => c.start <= currentTime && currentTime < c.end)
   const updateScene = (i: number, update: Partial<Scene>) => patch({ scenes: draft.scenes.map((s, index) => index === i ? {...s,...update} : s) })
   return <div className="ac-page studio-editor-page">
     <button className="ac-back" onClick={() => navigate(`/project/${projectId}`)}>{t("‹ 返回项目")}</button>
     <header className="studio-row studio-editor-head"><div><h1 className="ac-title">{draft.title}</h1><span className="studio-muted">{dirty ? t("有修改未保存 · 本机暂存") : t("草稿已保存")} · V{draft.revision} · {fmtDuration(draftDuration(draft))}</span></div><div className="studio-actions"><Btn disabled={!!busy} onClick={() => setShowVariant(true)}>{t("另存为新版本")}</Btn><Btn disabled={!!busy || !dirty} loading={busy==='save'} onClick={() => perform('save', async () => {await save()})}>{t("保存草稿")}</Btn><Btn variant="cta" disabled={!!busy} onClick={() => setShowExport(true)}>{t("导出成片")}</Btn></div></header>
     {loadError && <p className="studio-error">{t("任务状态暂时无法更新：")}{t(loadError)}</p>}
+    {subtitlesNeedExport && <p className="studio-subtitle-page-status" role="status">{subtitleCopy.revised}</p>}
     {!showRendered && (sourcePreview.status !== 'completed' || playbackError) && <details open={playbackError || ['queued', 'running', 'failed'].includes(sourcePreview.status)} className="studio-muted">
       <summary>{t('生成兼容预览')}</summary>
       <p>{t('原片无法播放时，可生成兼容预览；原片不变，不调用模型。')}</p>
@@ -217,7 +231,8 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
           onToggle={togglePlay} onMute={() => setMuted(m => !m)}
           onSeek={offset => { const v = video.current; if (!v) return; v.currentTime = playBase + offset; setCurrentTime(v.currentTime) }} />
       </div><div className="studio-row studio-preview-foot"><span className="studio-muted">{showRendered?t("实际渲染结果"):t("原片预览 · 成片取 {{range}} · 字幕、翻译以渲染结果为准", { range: scene ? `${fmtDuration(scene.start)}–${fmtDuration(scene.end)}` : "" })}</span>{previewUrl ? <Btn size="sm" onClick={() => setShowRendered(!showRendered)}>{showRendered?t("查看原片"):t("播放成片")}</Btn> : <Btn size="sm" disabled={!!active} onClick={render}>{active?t("正在渲染"):t("渲染预览")}</Btn>}</div></div>
-      <div className="studio-prompt"><input aria-label={t("文案修改要求")} placeholder={t("告诉 AI 怎么改文案，例如：开头改成一个简短的问题")} value={instruction} onChange={e=>setInstruction(e.target.value)} /><Btn variant="cta" loading={busy==='rewrite'} disabled={!instruction.trim()} onClick={rewrite}>{t("改一版文案")}</Btn></div>
+      {draft.origin !== 'manual_clip' && <div className="studio-prompt"><input aria-label={t("文案修改要求")} placeholder={t("告诉 AI 怎么改文案，例如：开头改成一个简短的问题")} value={instruction} onChange={e=>setInstruction(e.target.value)} /><Btn variant="cta" loading={busy==='rewrite'} disabled={!instruction.trim()} onClick={rewrite}>{t("改一版文案")}</Btn></div>}
+      <div className="studio-actions studio-subtitle-pagination"><Btn size="sm" onClick={() => setShowSubtitles(true)}>{subtitleCopy.title}</Btn></div>
       {undo && <Btn variant="text" onClick={()=>{setDraft({...undo, revision:draft.revision});setUndo(null);setShowRendered(false)}}>{t("撤销上次修改")}</Btn>}
       <details className="studio-details studio-source-details"><summary>{t("调整镜头")}{' '}<span className="ac-mono">{draft.scenes.length}</span>{' '}{t("· 顺序与起止点")}</summary>
         <Btn size="sm" disabled={draft.scenes.length >= 30} onClick={() => setPicker('append')}>{t("追加镜头")}</Btn>
@@ -233,6 +248,8 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
     {currentJob?.status==='failed' && <p className="studio-error" role="alert">{t(currentJob.error || '')}</p>}
     {currentJob?.result?.warnings?.map(w=><p className="studio-muted" key={w}>{t(w)}</p>)}
     {error && <p className="studio-error" role="alert">{error}</p>}<p className="studio-muted" role="status">{t(notice)}</p>
+    {showSubtitles && <SubtitleRevisionPanel projectId={projectId} draftId={draft.id} dirtyDraft={dirty} scenes={draft.scenes} onClose={() => setShowSubtitles(false)}
+      onTrack={track => { setSubtitleTrack(track); setShowRendered(false); refresh() }} />}
     {picker !== null && <CandidatePicker projectId={projectId} mode={picker === 'append' ? 'append' : 'replace'} onClose={() => setPicker(null)} onChoose={candidate => {
       try {
         const next = applyCandidate(draft, candidate, picker, crypto.randomUUID())

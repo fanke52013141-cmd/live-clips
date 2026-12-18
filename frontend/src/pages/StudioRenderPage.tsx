@@ -1,6 +1,7 @@
 // 成片审阅台 + 渲染/钩子工坊（前端批 F-3/F-4）。
 // 视频预览 + 平台安全区遮罩 + 剪辑/钩子开关 + L1/L2 文案编辑 + 数字进度轮询。
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Alert, Button, Card, Checkbox, Collapse, Descriptions, Input, InputNumber, Modal, Select,
   Space, Switch, Table, Tag, message,
@@ -12,7 +13,7 @@ import {
 } from '../services/studioApi'
 
 const DEFAULT_OPTS: RenderOptions = {
-  platform: 'douyin', portrait: true, subtitles: true,
+  platform: 'douyin', demo: false, subtitles: true,
   debreath: false, filler_cut: false, keep_breath_ms: 250,
   cold_open: true, cold_open_jumpcut: false, flash_forward: false,
   l1_overlay: true, l2_tts: false, l2_rank_threshold: 80,
@@ -20,8 +21,9 @@ const DEFAULT_OPTS: RenderOptions = {
 }
 
 export default function StudioRenderPage() {
+  const [params, setParams] = useSearchParams()
   const [projects, setProjects] = useState<StudioProject[]>([])
-  const [pid, setPid] = useState<string>('')
+  const [pid, setPid] = useState<string>(params.get('project') || '')
   const [opts, setOpts] = useState<RenderOptions>(DEFAULT_OPTS)
   const [task, setTask] = useState<StudioTask | null>(null)
   const [artifacts, setArtifacts] = useState<StudioArtifact[]>([])
@@ -54,25 +56,34 @@ export default function StudioRenderPage() {
       ])
       setArtifacts(arts)
       setClips1(c1.filter((c) => c.adopted))
-      const mp4 = arts.find((a) => a.kind === 'mp4')
+      const mp4 = arts.find((a) => a.kind === 'mp4' && !a.meta?.mock)
       setSelected(mp4 || null)
+      if (mp4?.platform) setMaskPlatform(mp4.platform)
     } catch (e) { message.error(String(e)) }
   }, [])
 
+  useEffect(() => {
+    if (!pid) return
+    void loadResults(pid)
+    studioApi.task(pid).then(setTask).catch(() => undefined)
+  }, [pid, loadResults])
+
   const onProject = (v: string) => {
+    if (timer.current) window.clearInterval(timer.current)
+    setBusy(false)
     setPid(v)
+    setSelected(null)
     setTask(null)
-    loadResults(v)
-    studioApi.task(v).then(setTask).catch(() => undefined)
+    setParams({ project: v })
   }
 
-  const poll = useCallback((project: string) => {
+  const poll = useCallback((project: string, previousId?: string) => {
     if (timer.current) window.clearInterval(timer.current)
     timer.current = window.setInterval(async () => {
       try {
         const t = await studioApi.task(project)
         setTask(t)
-        if (t && t.kind === 'render' && ['done', 'failed', 'cancelled'].includes(t.status)) {
+        if (t && t.id !== previousId && t.kind === 'render' && ['done', 'failed', 'cancelled'].includes(t.status)) {
           if (timer.current) window.clearInterval(timer.current)
           setBusy(false)
           if (t.status === 'done') { message.success('渲染完成'); loadResults(project) }
@@ -90,7 +101,7 @@ export default function StudioRenderPage() {
         ...opts,
         gen_asset_ids: opts.use_gen_hooks && selectedGenIds.length > 0 ? selectedGenIds : undefined,
       })
-      poll(pid)
+      poll(pid, task?.id)
     } catch (e) { setBusy(false); message.error(String(e)) }
   }
 
@@ -144,9 +155,9 @@ export default function StudioRenderPage() {
   }
 
   const preset = presets[maskPlatform]
-  const mp4s = artifacts.filter((a) => a.kind === 'mp4')
+  const mp4s = artifacts.filter((a) => a.kind === 'mp4' && !a.meta?.mock)
   const hookArts = artifacts.filter((a) => a.kind === 'hook_image' || a.kind === 'hook_video')
-  const coverOf = (cid: string | null) => artifacts.find((a) => a.kind === 'cover' && a.candidate_id === cid)
+  const coverOf = (aid: string) => artifacts.find((a) => a.kind === 'cover' && a.meta?.source_artifact_id === aid)
   const renderTask = task && task.kind === 'render' ? task : null
   const prog = renderTask?.progress
 
@@ -160,16 +171,23 @@ export default function StudioRenderPage() {
             options={projects.map((p) => ({ value: p.id, label: `${p.name}（${p.status}）` }))}
           />
           <Select
-            style={{ width: 120 }} value={opts.platform}
+            style={{ width: 150 }} value={opts.platform}
             onChange={(v) => setOpts({ ...opts, platform: v })}
-            options={Object.keys(presets).map((k) => ({ value: k, label: presets[k].name }))}
+            options={Object.keys(presets).map((k) => ({ value: k, label: `${presets[k].name} · ${presets[k].aspect}` }))}
           />
-          <Button type="primary" loading={busy} disabled={!pid} onClick={doRender}>开始渲染</Button>
+          <Button type="primary" loading={busy} disabled={!pid || clips1.length === 0} onClick={doRender}>
+            {opts.demo ? '生成演示视频' : '开始渲染'}
+          </Button>
           <Button disabled={!busy} onClick={() => studioApi.cancel(pid).then(() => message.info('已请求取消'))}>取消</Button>
+          {pid && <Link to={`/studio/compliance?project=${encodeURIComponent(pid)}`}><Button>合规与发布</Button></Link>}
         </Space>
+        {!clips1.length && pid && <Alert style={{ marginTop: 8 }} type="info" message="先到审核台采纳要制作的片段。" />}
+        {opts.demo && (
+          <Alert style={{ marginTop: 8 }} type="warning" message="演示视频带可见标记，不能生成正式发布包。" />
+        )}
         <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 8 }}>
           {([
-            ['portrait', '竖屏 9:16'], ['subtitles', '逐词字幕'], ['debreath', '去气口（三重判定）'],
+            ['demo', '演示模式（不发布）'], ['subtitles', '逐词字幕'], ['debreath', '去气口（三重判定）'],
             ['filler_cut', '口头禅剪除（保守）'], ['cold_open', '冷开场（原生钩子）'],
             ['cold_open_jumpcut', '冷开场跳剪原位'], ['flash_forward', '高能闪现+whoosh'],
             ['l1_overlay', 'L1 文字贴片'], ['l2_tts', 'L2 TTS 配音'],
@@ -178,6 +196,7 @@ export default function StudioRenderPage() {
             <Space key={k}>
               <Switch
                 size="small" checked={Boolean(opts[k])}
+                aria-label={label}
                 onChange={(v) => setOpts({ ...opts, [k]: v })}
               />
               <span>{label}</span>
@@ -336,8 +355,8 @@ export default function StudioRenderPage() {
         <Space wrap style={{ marginBottom: 12 }}>
           {mp4s.map((a) => (
             <Button key={a.id} type={selected?.id === a.id ? 'primary' : 'default'}
-              onClick={() => setSelected(a)}>
-              {a.candidate_id?.slice(0, 8)}
+              onClick={() => { setSelected(a); if (a.platform) setMaskPlatform(a.platform) }}>
+              {presets[a.platform || '']?.name || '历史视频'} · {a.candidate_id?.slice(0, 8)}
             </Button>
           ))}
           {mp4s.length === 0 && <span style={{ color: '#999' }}>暂无成片，先采纳候选并渲染</span>}
@@ -359,10 +378,10 @@ export default function StudioRenderPage() {
               )}
             </div>
             <div style={{ flex: 1, minWidth: 280 }}>
-              {coverOf(selected.candidate_id) && (
+              {coverOf(selected.id) && (
                 <img
                   alt="封面" style={{ width: 120, marginBottom: 8 }}
-                  src={studioApi.artifactFileUrl(coverOf(selected.candidate_id)!.id)}
+                  src={studioApi.artifactFileUrl(coverOf(selected.id)!.id)}
                 />
               )}
               <Descriptions size="small" column={1}>
@@ -370,7 +389,14 @@ export default function StudioRenderPage() {
                   {selected.meta?.selfcheck?.duration_s ?? '—'} s
                 </Descriptions.Item>
                 <Descriptions.Item label="画幅">
-                  {selected.meta?.portrait ? `竖屏（${selected.meta?.portrait_mode}）` : '横屏'}
+                  {selected.meta?.delivery?.media
+                    ? `${selected.meta.delivery.media.width} × ${selected.meta.delivery.media.height}`
+                    : '历史产物未验证'}
+                </Descriptions.Item>
+                <Descriptions.Item label="用途">
+                  {selected.meta?.delivery?.mode === 'production'
+                    ? <Tag color="green">正式渲染</Tag>
+                    : <Tag color="orange">演示 / 历史预览，不可当作正式交付</Tag>}
                 </Descriptions.Item>
                 <Descriptions.Item label="缺陷扫描">
                   {(selected.meta?.selfcheck?.defects || []).length === 0

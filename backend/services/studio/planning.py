@@ -38,9 +38,7 @@ def planning_duration(full_duration: float, options: ImportOptions) -> float:
         return float(full_duration)
     start = float(window.start)
     end = float(window.end)
-    if end <= start:
-        return float(full_duration)
-    return float(min(full_duration, max(0.0, end - start)))
+    return max(0.0, min(float(full_duration), end) - start)
 
 
 FRAME_EXTRACT_FALLBACK_CODE = 'frame_extract_subtitle_fallback'
@@ -168,9 +166,9 @@ def _is_parse_failure(error) -> bool:
     return isinstance(error, (ValueError, KeyError, TypeError))
 
 
-def _local_recommendation(video: Path, duration: float, prefix: str = ''):
+def _local_recommendation(video: Path, duration: float, prefix: str = '', *, bounds=None):
     from backend.services.studio.local_evidence import inspect_subtitles
-    evidence = inspect_subtitles(video, duration)
+    evidence = inspect_subtitles(video, duration, bounds=bounds)
     if evidence['subtitle_status'] == 'available':
         suggested = ['content']
         if evidence['valid_cues'] >= 3 and evidence['covered_seconds'] >= 5:
@@ -248,6 +246,18 @@ def recommend(video: Path, options: ImportOptions):
     # an unreadable probe is retried with an ffmpeg decode before failing.
     full_duration = source_duration(video, info)
     duration = planning_duration(full_duration, options)
+    bounds = None
+    if options.source_window is not None:
+        if duration < 1:
+            from backend.pipeline import media_precheck
+            from backend.pipeline.failures import PipelineFailure
+            raise PipelineFailure('INGEST', media_precheck.TOO_SHORT_1S_MESSAGE,
+                                  code=media_precheck.SOURCE_TOO_SHORT)
+        bounds = (options.source_window.start, min(full_duration, options.source_window.end))
+        # Persist the effective interval, without changing the user's import request.
+        options = options.model_copy(update={
+            'source_window': options.source_window.model_copy(update={'end': bounds[1]}),
+        })
     info = {**info, 'duration': duration}
     consent = analysis_preferences.load()
     # sources over 120 min go to the subtitle route BEFORE any vision config
@@ -278,11 +288,11 @@ def recommend(video: Path, options: ImportOptions):
             aspect='portrait' if options.goal == 'promo' else 'original')
     elif overlong:
         mode = 'local'
-        local_evidence, result = _local_recommendation(video, duration)
+        local_evidence, result = _local_recommendation(video, duration, bounds=bounds)
     elif consent.analysis_mode == 'subtitle' or (consent.analysis_mode == 'auto' and (not consent.allow_visual_screening or not configured)) or (configured and not analysis_preferences.visual_screening_allowed(consent, vision_configured=configured)):
         mode = 'local'
         _require_local_transcription(video, consent.analysis_mode)
-        local_evidence, result = _local_recommendation(video, duration)
+        local_evidence, result = _local_recommendation(video, duration, bounds=bounds)
     elif not configured:
         if options.auto_start and consent.analysis_mode == 'visual':
             raise UserFacingError('视觉模型尚未配置，请在设置中配置后重试；原素材已保留')
@@ -310,14 +320,17 @@ def recommend(video: Path, options: ImportOptions):
             + ('素材不足20秒，按字幕切不出完整片段：不要选择content，也不要勾选content。' if short else '')
             + '以下是用户可选填写的制作要求：' + options.instruction
         )
-        times = [round((duration - .1) * i / 3, 3) for i in range(4)]
+        offset = bounds[0] if bounds else 0
+        times = [offset + round((duration - .1) * i / 3, 3) for i in range(4)]
         try:
             from backend.services.studio.vision_settings import effective
             config = effective()
             config['timeout'] = min(config.get('timeout', 180), 30)
             config['quick_screening'] = True
             with tempfile.TemporaryDirectory(prefix='ac-plan-') as tmp:
-                response = intelligence.vision_call([{'type':'text', 'text':prompt}] + intelligence.sample(video, times, Path(tmp), width=384), config=config)
+                frames = intelligence.sample(video, times, Path(tmp), width=384,
+                                             **({'bounds': bounds} if bounds else {}))
+                response = intelligence.vision_call([{'type':'text', 'text':prompt}] + frames, config=config)
             try:
                 result = Recommendation.model_validate(response)
             except Exception as ve:
@@ -356,7 +369,7 @@ def recommend(video: Path, options: ImportOptions):
                 screening_degrade = True
             if options.auto_start or screening_degrade or invalid_degrade or frame_degrade:
                 local_evidence, result = _local_recommendation(
-                    video, duration, '快速画面判断未完成，已改按字幕制作。')
+                    video, duration, '快速画面判断未完成，已改按字幕制作。', bounds=bounds)
             else:
                 result = Recommendation(content_type='other', goal='highlight', confidence=0, suggested_goals=[],
                     reason='快速判断暂未完成，请按素材内容选择制作类型；尚未启动正式理解与剪辑。')

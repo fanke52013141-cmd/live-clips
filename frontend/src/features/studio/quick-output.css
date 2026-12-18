@@ -188,6 +188,33 @@
 }
 
 /* Output cards share row heights, while long copy stays available in the editor. */
+.studio-review-platforms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.studio-review-platforms li,
+.studio-review-check {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.studio-review-platforms li {
+  padding: 6px 10px;
+  border: 1px solid var(--ac-line);
+  border-radius: 8px;
+}
+.studio-review-check input {
+  accent-color: var(--ac-accent);
+}
+.studio-review-toolbar {
+  margin-bottom: 14px;
+}
+
 .studio-output-card .ac-card-body {
   gap: 8px;
   padding: 14px 16px 16px;

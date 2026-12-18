@@ -107,6 +107,16 @@ function blockMessage(reason: string, readiness?: ImportReadiness | null) {
   return ''
 }
 
+type ImportTrigger = 'paste' | 'drop' | 'button'
+type ImportIntent = {
+  trigger: ImportTrigger
+  mode: 'review' | 'direct'
+  material?: string | File
+  youtubeConfirmed?: boolean
+  // undefined = not decided yet; null = confirmed full video.
+  sourceWindow?: ImportOptions['source_window']
+}
+
 export default function CreativeImport({ onImported, blocked = false, onBlocked, onExample, exampleBusy = false }: {
   onImported: () => Promise<void>
   blocked?: boolean
@@ -162,11 +172,8 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
   const previewUrlRef = useRef('')
 
   const [dragging, setDragging] = useState(false)
-  const [longGate, setLongGate] = useState<{ open: boolean; durationSec: number | null; trigger: 'paste' | 'drop' | 'button' }>({ open: false, durationSec: null, trigger: 'button' })
-  const [firstWindowGate, setFirstWindowGate] = useState<{ open: boolean; trigger: 'paste' | 'drop' | 'button' }>({ open: false, trigger: 'button' })
-  const firstWindowDecided = useRef(false)
-  /** Synchronous override so FormData sees the choice before setState flushes (T2). */
-  const sourceWindowOverride = useRef<ImportOptions['source_window'] | undefined>(undefined)
+  const [longGate, setLongGate] = useState<{ open: boolean; durationSec: number | null; intent?: ImportIntent }>({ open: false, durationSec: null })
+  const [firstWindowGate, setFirstWindowGate] = useState<{ open: boolean; intent?: ImportIntent }>({ open: false })
   useEffect(() => {
     if (source !== 'file' || !file) {
       setLongGate(prev => prev.durationSec == null ? prev : { ...prev, durationSec: null })
@@ -190,7 +197,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
   const overridden = useRef(false)
   const starting = useRef(false)
   const recoverRef = useRef<RecoveryController>(null as unknown as RecoveryController)
-  const submitRef = useRef<(trigger: 'paste' | 'drop' | 'button', fresh?: ImportReadiness | null, confirmed?: boolean) => Promise<void>>(async () => {})
+  const submitRef = useRef<(intent: ImportIntent, fresh?: ImportReadiness | null) => Promise<void>>(async () => {})
   const allowLink = flagEnabled('link_import_without_whisper')
   const dropZone = flagEnabled('import_drop_zone')
   const hidePreferences = flagEnabled('hide_legacy_entrypoints')
@@ -233,7 +240,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
     const timer = window.setTimeout(() => {
       const trigger = pending.trigger
       setPending(null)
-      void submitRef.current(trigger)
+      void submitRef.current({ trigger, mode: 'direct' })
     }, UNDO_MS)
     return () => window.clearTimeout(timer)
   }, [pending])
@@ -258,7 +265,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
     const code = 'code' in item ? item.code : undefined
     const model = 'model' in item ? item.model : undefined
     if (item.repair === 'install_whisper') {
-      resumeSubmit.current = false
+      resumeSubmit.current = null
       setError('')
       recover.open(code || readiness?.checks?.transcription?.code || 'whisper_not_installed', model || readiness?.checks?.transcription?.model)
       await recover.install()
@@ -274,12 +281,19 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
   // #349: continue with the report the controller just read, never the page's cached readiness.
   // #370: only a submit that was blocked on the install continues by itself; a download started from the list
   // (or in the background) just refreshes readiness when it finishes.
-  const resumeSubmit = useRef(false)
+  // If a gate blocks a submission, resume the same click, not the default direct action.
+  const resumeSubmit = useRef<ImportIntent | null>(null)
   const recoveryDone = (report: ImportReadiness | null) => {
     if (resumeSubmit.current) { continueAfterRecovery(report); return }
     recover.close(); if (report) setReadiness(report)
   }
-  const continueAfterRecovery = (report: ImportReadiness | null) => { resumeSubmit.current = false; recover.close(); setError(''); if (report) setReadiness(report); void submitRef.current?.('button', report) }
+  const continueAfterRecovery = (report: ImportReadiness | null, explicit = false) => {
+    const intent = resumeSubmit.current ?? (explicit ? { trigger: 'button', mode: 'direct' } as const : null)
+    resumeSubmit.current = null
+    recover.close(); setError('')
+    if (report) setReadiness(report)
+    if (intent) void submitRef.current(intent, report)
+  }
   const [recovery, recover] = useTranscriptionRecovery({ readiness: signal => studioApi.readinessProbe(signal), getRuntimeStatus: signal => speechApi.getRuntimeStatus(probeConfig(signal)), getModels: signal => speechApi.getModels(probeConfig(signal)), installRuntime: signal => speechApi.installRuntime({ signal }), downloadModel: (model, signal) => speechApi.downloadModel(model, { signal }) }, { onReady: report => recoveryDone(report), onReport: report => setReadiness(report) })
   recoverRef.current = recover
   const repairing = recovery.phase === 'installing' || recovery.phase === 'downloading'
@@ -296,7 +310,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
     overridden.current = true
     trackAutoChoiceOverridden({ field: 'platform', stage: 'pre_import' }, true)
   }
-  const readyToStart = (trigger: 'paste' | 'drop' | 'button', next?: { url?: string; file?: File | null }, readiness: ImportReadiness | null = currentReadiness) => {
+  const readyToStart = (intent: ImportIntent, next?: { url?: string; file?: File | null }, readiness: ImportReadiness | null = currentReadiness) => {
     if (blocked) { trackExperience('import_blocked', { reason: 'setup_required', placement: 'home_setup' }); setError(t("请先连接 AI 服务，再导入视频。")); onBlocked?.(); return false }
     const nextFile = next && 'file' in next ? next.file : file
     const nextUrl = next?.url ?? url
@@ -307,10 +321,10 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
     trackAsrReadiness(asrReadinessProperties(readiness, !!subtitle))
     const check = readiness?.checks?.transcription
     if (reason === 'transcription' && nextSource === 'file' && !subtitle && !check?.skippable && isRecoveryCode(check?.code)) {
-      setError(''); resumeSubmit.current = true; recover.open(check!.code, check!.model); return false
+      setError(''); resumeSubmit.current = { ...intent, material: nextFile! }; recover.open(check!.code, check!.model); return false
     }
     if (reason) { setError(blockMessage(reason, readiness)); return false }
-    if (trigger !== 'button') setError('')
+    if (intent.trigger !== 'button') setError('')
     return true
   }
   const clearPreview = () => {
@@ -372,7 +386,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
       setFile(next.file); setUrl(''); setSource('file'); clearPreview()
       if (analysisBlocked) return
       if (!shouldAutoStart(pasteFlag, trigger)) return
-      if (!readyToStart(trigger, next)) return
+      if (!readyToStart({ trigger, mode: 'direct' }, next)) return
       setPending({ trigger })
       return
     }
@@ -390,7 +404,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
         && !readiness?.checks?.transcription?.skippable
         && isRecoveryCode(readiness?.checks?.transcription?.code)
       if (needsInstall) return
-      if (!readyToStart(trigger, next)) return
+      if (!readyToStart({ trigger, mode: 'direct' }, next)) return
       setPending({ trigger })
     })()
   }
@@ -399,53 +413,45 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
     setPending(null)
     if (trigger) trackOneClickUndone({ trigger }, flagAssigned('one_click_paste_start'))
   }
-  const submit = async (trigger: 'paste' | 'drop' | 'button' = 'button', fresh?: ImportReadiness | null, confirmed = false, reviewFirst = false) => {
+  const submit = async (request: ImportIntent, fresh?: ImportReadiness | null) => {
     if (starting.current) return
+    const material = source === 'file' ? file ?? undefined : url.trim() || undefined
+    // A paused click belongs to its original material. Editing the source is not consent to auto-submit it.
+    if (request.material !== undefined && request.material !== material) return
+    const intent = { ...request, material }
+    const { trigger, mode } = intent
+    const reviewFirst = mode === 'review'
     if (trigger === 'button') setPending(null)
-    if (source === 'link' && url.trim() && !urlPreview && !previewLoading) {
-      const preview = await runInspect(url.trim(), 'blur')
-      if (!preview) return
-      if (preview.preview_route === 'local_transcription'
-        && readiness?.checks?.transcription?.ok === false
-        && !subtitle
-        && !readiness?.checks?.transcription?.skippable
-        && isRecoveryCode(readiness?.checks?.transcription?.code)) {
-        const check = readiness?.checks?.transcription
-        resumeSubmit.current = true
-        recover.open(check!.code, check!.model)
-        return
-      }
-    }
-    if (platforms.includes('youtube_long') && !confirmed) {
-      if (!readyToStart(trigger, undefined, fresh ?? readiness)) return
-      setLongGate(prev => ({ ...prev, open: true, trigger }))
-      return
-    }
-    // T2: file import (or link without UrlPreview dual buttons) — ask before spending ASR on a long first source.
-    const durationForWindow = source === 'link'
-      ? (typeof urlPreview?.duration === 'number' ? urlPreview.duration : null)
-      : longGate.durationSec
-    if (
-      !confirmed
-      && !firstWindowDecided.current
-      && shouldSuggestFirstWindow(hasSuccessHistory(), durationForWindow)
-    ) {
-      if (!readyToStart(trigger, undefined, fresh ?? readiness)) return
-      setFirstWindowGate({ open: true, trigger })
-      return
-    }
-    // one busy state from the click on. The re-probe below can wait, and the inputs stay locked
-    // (busy disables them) so the request carries exactly what the user saw when they clicked.
+    // Lock from the click, including metadata/readiness checks, so the attempt cannot pick up a second click.
     starting.current = true
     setBusy(true)
     try {
       let report = fresh ?? readiness
       if (settled && !report) {
-        // (PM): re-check up to 3 times; still unknown -> send the import and let the backend gate answer (422).
+        // Still unknown after rechecking: let the backend gate answer.
         report = await probeReadiness(() => studioApi.readiness())
         if (report) setReadiness(report)
       }
-      if (!readyToStart(trigger, undefined, report)) return
+      const preview = source === 'link' && url.trim() ? urlPreview ?? await runInspect(url.trim(), 'blur') : null
+      if (source === 'link' && url.trim() && !preview) return
+      const check = report?.checks?.transcription
+      if (preview?.preview_route === 'local_transcription' && check?.ok === false
+        && !subtitle && !check.skippable && isRecoveryCode(check.code)) {
+        resumeSubmit.current = intent
+        recover.open(check.code, check.model)
+        return
+      }
+      if (!readyToStart(intent, undefined, report)) return
+      const duration = source === 'link' ? preview?.duration ?? null : longGate.durationSec
+      if (platforms.includes('youtube_long') && !intent.youtubeConfirmed) {
+        setLongGate({ open: true, durationSec: duration, intent })
+        return
+      }
+      // Confirming the platform and choosing the analysis window are distinct decisions.
+      if (intent.sourceWindow === undefined && shouldSuggestFirstWindow(hasSuccessHistory(), duration)) {
+        setFirstWindowGate({ open: true, intent })
+        return
+      }
       setError('')
       const flowId = telemetryId()
       const body = new FormData()
@@ -466,7 +472,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
       body.append('features', JSON.stringify(featureSnapshot()))
       if (options.aspect) body.append('aspect', options.aspect)
       if (options.duration) body.append('duration', String(options.duration))
-      const windowChoice = sourceWindowOverride.current !== undefined ? sourceWindowOverride.current : options.source_window
+      const windowChoice = intent.sourceWindow
       if (windowChoice && typeof windowChoice.end === 'number') {
         body.append('source_window_start', String(windowChoice.start ?? 0))
         body.append('source_window_end', String(windowChoice.end))
@@ -475,7 +481,6 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
       body.append('name', file && source === 'file' ? file.name.replace(/\.[^.]+$/, '') : t("智能剪辑"))
       if (source === 'file' && file) body.append('video', file)
       else { body.append('url', url.trim()); if (browser) body.append('browser', browser) }
-      body.append('features', JSON.stringify(featureSnapshot()))
       body.append('flow_id', flowId)
       const skippedWhisper = allowLink && source !== 'file' && !!readiness && !readiness?.checks?.transcription?.ok && !subtitle
       const result = await studioApi.import(body)
@@ -496,11 +501,18 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
     } catch (e) {
       // the backend gate sends a stable code; the prompt is chosen from it, never from the text.
       const code = errorCode(e)
-      if (isRecoveryCode(code)) { setError(''); resumeSubmit.current = true; recover.open(code as string, readiness?.checks?.transcription?.model) }
+      if (isRecoveryCode(code)) { setError(''); resumeSubmit.current = intent; recover.open(code as string, (fresh ?? readiness)?.checks?.transcription?.model) }
       else setError(t(errorText(e)))  // includes coded source refusals (source_unreadable ...): shown at once
     } finally { starting.current = false; setBusy(false) }
   }
   submitRef.current = submit
+  const directIntent = { trigger: 'button', mode: 'direct' } as const
+  const firstWindow = { start: 0, end: FIRST_WINDOW_END_SEC }
+  const chooseWindow = (sourceWindow: ImportOptions['source_window']) => {
+    const intent = firstWindowGate.intent
+    setFirstWindowGate({ open: false })
+    if (intent) void submitRef.current({ ...intent, sourceWindow })
+  }
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
     setDragging(false)
@@ -555,33 +567,21 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
         suggestFirstWindow={shouldSuggestFirstWindow(hasSuccessHistory(), urlPreview?.duration ?? null)}
         onInstallTranscription={() => {
           const check = readiness?.checks?.transcription
-          resumeSubmit.current = false
+          resumeSubmit.current = null
           setError('')
           recover.open(check?.code || 'whisper_not_installed', check?.model)
           void recover.install()
         }}
-        onConfirm={() => { setPending(null); void submit('button') }}
-        onConfirmFirstWindow={() => {
-          firstWindowDecided.current = true
-          sourceWindowOverride.current = { start: 0, end: FIRST_WINDOW_END_SEC }
-          setOptions(prev => ({ ...prev, source_window: { start: 0, end: FIRST_WINDOW_END_SEC } }))
-          setPending(null)
-          void submit('button', undefined, true)
-        }}
-        onConfirmFull={() => {
-          firstWindowDecided.current = true
-          sourceWindowOverride.current = null
-          setOptions(prev => ({ ...prev, source_window: null }))
-          setPending(null)
-          void submit('button', undefined, true)
-        }}
-        onDismiss={() => { clearPreview(); setUrl(''); setPending(null); firstWindowDecided.current = false }}
+        onConfirm={() => void submit(directIntent)}
+        onConfirmFirstWindow={() => void submit({ ...directIntent, sourceWindow: firstWindow })}
+        onConfirmFull={() => void submit({ ...directIntent, sourceWindow: null })}
+        onDismiss={() => { clearPreview(); setUrl(''); setPending(null) }}
       />}
       {platforms.includes('youtube_long') && <p className="studio-muted" role="note">{longFormNotice(longGate.durationSec, platforms)}</p>}
       {assist && <details className="studio-details" open><summary>{t("下载遇到登录限制时")}</summary><BrowserCookieControl assist browser={browser} busy={busy} onChange={setBrowser} selectRef={browserRef} /></details>}
       {pending && <div className="ac-undo" role="status"><span>{t('即将开始制作。')}</span><button type="button" className="ac-undo-action" onClick={undo}>{t('撤销')}</button></div>}
-      <div className="studio-row studio-import-bottom"><div><span className="studio-muted">{t('会按所选平台自动制作，数量由素材内容决定。')}</span>{!hidePreferences && <button className="studio-link studio-preferences-link" disabled={busy} onClick={()=>setPreferences(true)}>{t("高级偏好")}</button>}</div><div className="studio-actions"><Btn disabled={busy} onClick={() => submit('button', undefined, false, true)}>{busy ? t("识别中") : t("先看 AI 方案")}</Btn><Btn variant="cta" loading={busy} onClick={() => submit('button')}>{busy?t("正在生成"):t("生成成片")}</Btn></div></div>
-      <TranscriptionGatePrompt state={recovery} busy={busy} onInstall={() => recover.install()} onRetry={() => recover.retry()} onContinue={() => continueAfterRecovery(null)} navigate={navigate}/>
+      <div className="studio-row studio-import-bottom"><div><span className="studio-muted">{t('会按所选平台自动制作，数量由素材内容决定。')}</span>{!hidePreferences && <button className="studio-link studio-preferences-link" disabled={busy} onClick={()=>setPreferences(true)}>{t("高级偏好")}</button>}</div><div className="studio-actions"><Btn disabled={busy} onClick={() => submit({ trigger: 'button', mode: 'review' })}>{busy ? t("识别中") : t("先看 AI 方案")}</Btn><Btn variant="cta" loading={busy} onClick={() => submit(directIntent)}>{busy?t("正在生成"):t("生成成片")}</Btn></div></div>
+      <TranscriptionGatePrompt state={recovery} busy={busy} onInstall={() => recover.install()} onRetry={() => recover.retry()} onContinue={() => continueAfterRecovery(null, true)} navigate={navigate}/>
       {error&&<p className="studio-error" role="alert">{error}</p>}
     </div>
     <Dialog open={preferences} onClose={()=>setPreferences(false)} title={t("制作偏好")} description={t("默认由 AI 匹配。你指定的选项优先，生成后也可以修改。")} footer={<div className="studio-actions"><Btn onClick={()=>{setOptions({...defaultImportOptions,instruction:options.instruction});setSubtitle(null);setBrowser('')}}>{t("恢复自动")}</Btn><Btn variant="cta" onClick={()=>setPreferences(false)}>{t("完成")}</Btn></div>}>
@@ -589,7 +589,7 @@ export default function CreativeImport({ onImported, blocked = false, onBlocked,
       <label className="studio-field">{t("已有字幕（选填）")}<input type="file" accept=".srt" aria-label={t("已有字幕")} onChange={e=>setSubtitle(e.target.files?.[0] || null)}/>{subtitle&&<small>{subtitle.name}<button className="studio-link" onClick={()=>setSubtitle(null)}>{t("移除")}</button></small>}</label>
       {source==='link'&&<details className="studio-details"><summary>{t("下载遇到登录限制时")}</summary><BrowserCookieControl browser={browser} busy={busy} onChange={setBrowser} assist={false} /></details>}
     </Dialog>
-    <Dialog open={longGate.open} onClose={() => setLongGate(prev => ({ ...prev, open: false }))} title={t('YouTube 横屏')} description={youtubeLongOnlyTooShort ? <>{longFormNotice(longGate.durationSec, platforms)} {t('请再选一个其他平台。')}</> : longFormNotice(longGate.durationSec, platforms)} footer={youtubeLongOnlyTooShort ? <div className="studio-actions"><Btn onClick={() => setLongGate(prev => ({ ...prev, open: false }))}>{t('知道了')}</Btn></div> : <div className="studio-actions"><Btn onClick={() => setLongGate(prev => ({ ...prev, open: false }))}>{t('取消')}</Btn><Btn variant="cta" onClick={() => { const trigger = longGate.trigger || 'button'; setLongGate(prev => ({ ...prev, open: false })); void submit(trigger, undefined, true) }}>{t('确认并开始')}</Btn></div>} />
-    <Dialog open={firstWindowGate.open} onClose={() => setFirstWindowGate(prev => ({ ...prev, open: false }))} title={t('首次素材建议')} description={t('第一次建议先试 30 分钟以内，确认模型配置没问题')} footer={<div className="studio-actions" data-testid="t2-first-window-dialog"><Btn onClick={() => setFirstWindowGate(prev => ({ ...prev, open: false }))}>{t('取消')}</Btn><Btn onClick={() => { firstWindowDecided.current = true; sourceWindowOverride.current = null; setOptions(prev => ({ ...prev, source_window: null })); setFirstWindowGate(prev => ({ ...prev, open: false })); void submit(firstWindowGate.trigger || 'button', undefined, true) }}>{t('处理全片')}</Btn><Btn variant="cta" onClick={() => { firstWindowDecided.current = true; sourceWindowOverride.current = { start: 0, end: FIRST_WINDOW_END_SEC }; setOptions(prev => ({ ...prev, source_window: { start: 0, end: FIRST_WINDOW_END_SEC } })); setFirstWindowGate(prev => ({ ...prev, open: false })); void submit(firstWindowGate.trigger || 'button', undefined, true) }}>{t('只处理前 30 分钟')}</Btn></div>} />
+    <Dialog open={longGate.open} onClose={() => setLongGate(prev => ({ ...prev, open: false }))} title={t('YouTube 横屏')} description={youtubeLongOnlyTooShort ? <>{longFormNotice(longGate.durationSec, platforms)} {t('请再选一个其他平台。')}</> : longFormNotice(longGate.durationSec, platforms)} footer={youtubeLongOnlyTooShort ? <div className="studio-actions"><Btn onClick={() => setLongGate(prev => ({ ...prev, open: false }))}>{t('知道了')}</Btn></div> : <div className="studio-actions"><Btn onClick={() => setLongGate(prev => ({ ...prev, open: false }))}>{t('取消')}</Btn><Btn variant="cta" onClick={() => { const intent = longGate.intent; setLongGate(prev => ({ ...prev, open: false, intent: undefined })); if (intent) void submitRef.current({ ...intent, youtubeConfirmed: true }) }}>{t('确认并开始')}</Btn></div>} />
+    <Dialog open={firstWindowGate.open} onClose={() => setFirstWindowGate(prev => ({ ...prev, open: false }))} title={t('首次素材建议')} description={t('第一次建议先试 30 分钟以内，确认模型配置没问题')} footer={<div className="studio-actions" data-testid="t2-first-window-dialog"><Btn onClick={() => setFirstWindowGate(prev => ({ ...prev, open: false }))}>{t('取消')}</Btn><Btn onClick={() => chooseWindow(null)}>{t('处理全片')}</Btn><Btn variant="cta" onClick={() => chooseWindow(firstWindow)}>{t('只处理前 30 分钟')}</Btn></div>} />
   </section>
 }

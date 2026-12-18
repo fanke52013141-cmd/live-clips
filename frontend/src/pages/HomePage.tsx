@@ -11,6 +11,7 @@ import {
 import { useNavigate } from 'react-router-dom'
 import ProjectCard from '../components/ProjectCard'
 import CreativeImport from '../features/studio/CreativeImport'
+import ManualClipPanel from '../features/studio/ManualClipPanel'
 import FirstRunSetup from '../features/settings/FirstRunSetup'
 
 
@@ -64,7 +65,8 @@ export default function HomePage() {
 
   // 全局保险：当没有运行中的项目时，强制停止进度轮询并清空缓存
   useEffect(() => {
-    const hasActive = projects.some(p => p.status === 'processing' || p.status === 'pending')
+    const hasActive = projects.some(p => p.status === 'processing' ||
+      (p.status === 'pending' && !p.settings?.manual_clip && !p.processing_config?.manual_clip))
     if (!hasActive) {
       try {
         const { stopPolling, clearAllProgress } = useSimpleProgressStore.getState()
@@ -190,7 +192,8 @@ export default function HomePage() {
 
   const handleProjectCardClick = (project: Project) => {
     // 导入中状态的项目不能点击进入详情页
-    if (project.status === 'pending' && !project.settings?.smart_import && !project.processing_config?.smart_import) {
+    if (project.status === 'pending' && !project.settings?.smart_import && !project.processing_config?.smart_import
+      && !project.settings?.manual_clip && !project.processing_config?.manual_clip) {
       message.warning(t("项目正在导入中，请稍后再查看详情"))
       return
     }
@@ -218,7 +221,8 @@ export default function HomePage() {
     }}>
       <Content style={{ padding: '40px 56px 56px', position: 'relative' }}>
         <div style={{ maxWidth: '1200px', margin: '0 auto', position: 'relative' }}>
-          <FirstRunSetup onStatus={setSetupNeeded} openRequest={setupRequest} />
+          <FirstRunSetup onStatus={setSetupNeeded} openRequest={setupRequest} autoOpen={false} />
+          <ManualClipPanel />
           <CreativeImport onImported={loadProjects} blocked={setupNeeded === true} onBlocked={() => setSetupRequest(n => n + 1)} onExample={() => void openExample()} exampleBusy={exampleBusy} />
           {pendingImports.length>0&&<div className="studio-import-resume"><b>{t('未完成的导入')}</b>{pendingImports.map(p=><button key={p.id} className="studio-link" onClick={()=>navigate(`/import/${p.id}`)}>{p.name} · {t('继续导入确认')}</button>)}</div>}
 

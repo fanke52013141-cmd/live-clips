@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 
+from backend.api.publish_policy import check_external_publish
 from ..core.database import get_db
 from ..services.upload_queue_service import UploadQueueService, TaskPriority
 # from ..utils.auth import get_current_user  # 暂时注释掉，如需要可以实现
@@ -64,6 +65,7 @@ async def add_upload_task(
     queue_service: UploadQueueService = Depends(get_queue_service)
 ):
     """添加单个上传任务"""
+    check_external_publish()
     try:
         # 转换优先级
         priority_map = {
@@ -94,6 +96,7 @@ async def add_batch_upload_tasks(
     queue_service: UploadQueueService = Depends(get_queue_service)
 ):
     """批量添加上传任务"""
+    check_external_publish()
     try:
         # 转换任务数据
         tasks_data = []
@@ -180,6 +183,7 @@ async def retry_failed_task(
     queue_service: UploadQueueService = Depends(get_queue_service)
 ):
     """重试失败的任务"""
+    check_external_publish()
     try:
         # 获取任务状态
         task_status = queue_service.get_task_status(task_id)

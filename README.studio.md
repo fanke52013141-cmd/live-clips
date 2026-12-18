@@ -1,92 +1,61 @@
-# SliceStudio · 直播切片工作台
+# SliceStudio 独立审核台 · 开发演示
 
-基于 [AutoClip](https://github.com/zhouxiaoka/autoclip)（MIT）fork 的直播切片生产系统。
-核心理念：**AI 出候选，人终审**——AI 负责转写/选段/钩子/渲染，人工审核采纳后才进成片与发布。
+[返回项目首页](README.md)
 
-> 本仓库 = 上游 AutoClip 完整代码 + 自研 `studio/` 包 + 工作台前端 + 项目文档。
-> 上游代码改动仅 3 处缝合点，见 [docs/UPSTREAM_PATCHES.md](docs/UPSTREAM_PATCHES.md)。
+本页演示与主工作台分开运行的审核台。**仅用于本机开发验证，不作为正式生产流程。** 两边不共用项目或数据库。
 
----
+## 开始前
 
-## 核心循环
+- 准备 Python 3.11、Node.js 20 或更新版、Git，以及可从命令行调用的 FFmpeg 和 FFprobe。渲染需要 libx264；带字幕时还需 libass 和中文字体。
+- 不需要 GPU、Redis 或模型密钥即可测试基本流程。独立审核台当前的候选选择是模拟的，部分未配置引擎也会回退为模拟。**模拟标题、选段和评分不是实际分析。** 测试请用自有或获授权的小段视频。
+- 没有真实投稿：独立审核台的发布排期是模拟，导出包需要人工查看。剪映草稿对接需单独启动 capcut-mate。
 
+## 本机运行
+
+打开两个终端。首次获取这个仓库：
+
+```bash
+git clone https://github.com/fanke52013141-cmd/live-clips.git
+cd live-clips
 ```
-素材入库 → AI 转写+信号+选段（clips0 候选）→ 人工审核采纳（clips1）
-        → 钩子工坊 → 渲染成片 → 合规检查 → 发布包 / 剪映草稿 → 数据回流
-```
 
-## 快速开始（本机开发，无需 GPU / 无需 Key）
+**终端一：启动独立 API。** Windows PowerShell：
 
 ```powershell
-# 后端（数据落 .data-dev/studio.db，零 Redis 零 Key，mock 引擎兜底）
-.\.venv\Scripts\python.exe -m uvicorn studio.api.app:dev_app --port 26761
-
-# 前端（另开终端）
-cd frontend; npm run dev
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-studio.txt
+.\.venv\Scripts\python.exe -m uvicorn studio.api.app:dev_app --factory --host 127.0.0.1 --port 26761
 ```
 
-浏览器入口：
-- `/#/studio/review` — 候选审核台 + 时间轴（信号曲线/音频波形/逐词切点拖拽/快捷键）
-- `/#/studio/render` — 渲染审阅 + 钩子工坊（L1/L2/L3/L4）+ 安全区遮罩
-- `/#/studio/compliance` — 合规报告 / 留证包 / 平台发布包 / 剪映草稿
-- `/#/studio/transcript/:id` — 逐字稿
+macOS / Linux：
 
-## 双执行档案（一套代码，GPU 只做加速器不做依赖）
-
-| 档案 | 环境 | ASR | 生成钩子 | 渲染 |
-|---|---|---|---|---|
-| `cpu-cloud` | 无 GPU 本机 | 云百炼 / 本地 Paraformer | 云 API | x264 |
-| `gpu-local` | RTX 5080 | 本地 faster-whisper/Paraformer | 本地 Wan（待实测） | NVENC |
-
-引擎注册表按档案探测降级，降级显式记录；mock 引擎永远兜底，无 Key/无 GPU/断网可跑全链路。
-
-## 自研代码结构（studio/）
-
-```
-studio/
-├── engines/        # ASR/分离/信号/LLM/钩子/渲染/生成提供商 + 注册表 + 缓存
-├── pipeline/       # 编排器 / 选段复审 / 信号融合 / 剪辑决策 / 钩子决策 / 生成服务
-├── contracts/      # LLM 输出 JSON Schema + 防幻觉铁律
-├── compliance/     # 违禁词 / 变形度 / AIGC 标识 / 授权核对 / 留证
-├── feedback/       # 回流对账 / A/B 报告 / 偏好回流
-├── factory/        # 录播监听 / 三档审核闸门 / 发布泵(dry-run) / 数据战报
-├── export/         # 剪映草稿(capcut-mate) / 平台发布包
-├── models/         # SQLAlchemy 实体（studio_ 前缀，与上游共存）
-└── api/            # FastAPI 路由
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-studio.txt
+.venv/bin/python -m uvicorn studio.api.app:dev_app --factory --host 127.0.0.1 --port 26761
 ```
 
-## 当前状态
+**终端二：从仓库根目录启动网页。** 以下命令适用于以上系统：
 
-- **P0→P4 核心代码层完成**，自研测试 **258 全绿**（`pytest tests/studio`）
-- **M2 整链装配验收通过**：真实服务全链 12 步（入库→管线→采纳→渲染→合规→留证→发布包），见 [docs/07-端到端验收报告.md](docs/07-端到端验收报告.md)
-- 真实直播效果验收待真实样本（当前验收用 mock + 合成素材，只证明装配正确）
+```bash
+cd frontend
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173
+```
 
-## 安全边界（重要）
+打开 <http://127.0.0.1:5173/#/studio/review>，不要进默认的 3000 端口和主站首页。可访问 <http://127.0.0.1:26761/studio/projects> 检查 API。新建数据库返回空列表属于正常现象。
 
-- **真实发布 gated**：发布泵默认 dry-run；真实上传需 social-auto-upload 许可证核实 + 平台授权 + 显式启用
-- **付费生成 gated**：L3/L4 生成须费用预估 + 人工确认；mock 产物强制标记，禁入真实渲染
-- **AIGC 标识**：AI 内容（TTS/B-roll/生视频）强制元数据 + 显式角标
-- 本地运行数据（`data/`、`.data-dev/`）、模型权重、密钥均不入仓
+## 演练一次
 
-## 文档索引（docs/）
+1. 「新建项目」：输入后端能读取的视频绝对路径、项目名和直播类型。弹幕文件可选。
+2. 「运行管线」：查看是否出现模拟引擎或降级提示。浏览候选，核对时间和内容后点「采纳」或「否决」。
+3. 「渲染审阅」：选同一个项目、目标平台与字幕，使用演示渲染。完成后预览带演示水印的成片，确认画面和声音。
+4. 「合规发布」：可查看授权、敏感词和 AI 标识检查结果，再对同一平台导出**演示包**。演示包不代表通过授权检查，不能发布，也不能作为正式发布包下载。
 
-| 文档 | 内容 |
-|---|---|
-| 01-直播切片开源项目调研报告 | 开源方案调研（四条路线 + 钩子方法论） |
-| 02-基底选型与能力吸收方案 | 为何选 AutoClip + 吸收清单 |
-| 03-双环境执行方案-无GPU与有GPU | cpu-cloud / gpu-local 双档案 |
-| 04-详细开发方案 | 模块/DDL/接口契约/任务卡 |
-| 05-上游架构笔记 | AutoClip 架构核实 |
-| 06-P0测试基线报告 | 逐批测试基线（§1-20） |
-| 07-端到端验收报告 | M2 整链装配验收 |
-| 08-系统缺口与待提供清单 | 全景缺口 + 待提供输入 |
-| STUDIO_HANDOFF | 逐批交接（含边界与待办） |
-| LICENSE_AUDIT | 第三方许可证审计 |
-| UPSTREAM_PATCHES | 上游改动台账（3 处缝合点） |
+数据库位于 `.data-dev/studio.db`，关闭终端不会清除项目。请不要提交本地数据、素材、模型权重或密钥。主工作台另有 [源码启动指南](STARTUP_GUIDE.md)；现有上游桌面包和根目录 Docker 部署不会替代这里的独立 API。
 
-## 许可证
+## 开发索引
 
-- 上游 AutoClip：MIT
-- capcut-mate（剪映草稿服务，独立对接）：Apache-2.0（已核实）
-- 自研 studio/ 代码：随上游 MIT
-- 第三方依赖许可证详见 [docs/LICENSE_AUDIT.md](docs/LICENSE_AUDIT.md)
+- [系统设计与流程](docs/04-详细开发方案.md)
+- [历史装配验收](docs/07-端到端验收报告.md)：用模拟模型与合成素材验证装配，不代表真实直播、模型采购或平台投稿已验收。
+- [承接与待办](docs/STUDIO_HANDOFF.md) · [上游改动](docs/UPSTREAM_PATCHES.md) · [第三方许可](docs/LICENSE_AUDIT.md)

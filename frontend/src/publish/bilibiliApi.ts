@@ -5,6 +5,7 @@ import type { PlatformResult } from './uploadPostApi'
 
 export interface BilibiliConfigView {
   configured: boolean
+  external_publish_enabled?: boolean
   source: string
   nickname: string
   uid: string

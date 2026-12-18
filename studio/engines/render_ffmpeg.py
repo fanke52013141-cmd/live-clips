@@ -83,8 +83,11 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def _ass_header(portrait: bool, with_hook: bool = False, with_aigc: bool = False) -> str:
-    res_x, res_y = (1080, 1920) if portrait else (1920, 1080)
+def _ass_header(
+    portrait: bool, with_hook: bool = False, with_aigc: bool = False, *,
+    frame_size: tuple[int, int] | None = None, demo: bool = False,
+) -> str:
+    res_x, res_y = frame_size or ((1080, 1920) if portrait else (1920, 1080))
     font_size = 64 if portrait else 58
     margin_v = 160 if portrait else 80
     header = (
@@ -114,6 +117,11 @@ def _ass_header(portrait: bool, with_hook: bool = False, with_aigc: bool = False
             "Style: AIGC,Microsoft YaHei,32,&H80FFFFFF,&H0000FFFF,"
             "&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,9,40,40,40,1\n"
         )
+    if demo:
+        header += (
+            "Style: Demo,Arial,52,&H0037F5FF,&H0037F5FF,&H00000000,&H80000000,"
+            "-1,0,0,0,100,100,0,0,1,4,0,7,45,45,45,1\n"
+        )
     header += (
         "\n[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -126,6 +134,10 @@ def _aigc_events(total_dur_ms: int) -> list[str]:
     if total_dur_ms <= 0:
         return []
     return [f"Dialogue: 2,0:00:00.00,{_ass_time(total_dur_ms)},AIGC,,0,0,0,,AI生成"]
+
+
+def _demo_events(total_dur_ms: int) -> list[str]:
+    return [f"Dialogue: 3,0:00:00.00,{_ass_time(total_dur_ms)},Demo,,0,0,0,,DEMO - NOT FOR PUBLICATION"]
 
 
 def _hook_overlay_events(hook_overlay: dict) -> list[str]:
@@ -171,6 +183,7 @@ def build_ass(
     words: list[Word], clip_start_ms: int, clip_end_ms: int, *, portrait: bool,
     hook_overlay: dict | None = None, time_offset_ms: int = 0,
     aigc_badge: bool = False, total_dur_ms: int = 0,
+    frame_size: tuple[int, int] | None = None, demo: bool = False,
 ) -> str:
     """逐词高亮 ASS（无剪辑快路径）。time_offset_ms=前置段偏移（P3）。"""
     events = _ass_events(words, clip_start_ms, clip_end_ms, time_offset_ms)
@@ -178,13 +191,18 @@ def build_ass(
         events = _hook_overlay_events(hook_overlay) + events
     if aigc_badge:
         events = events + _aigc_events(total_dur_ms)
-    return _ass_header(portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge) + "\n".join(events) + "\n"
+    if demo:
+        events.extend(_demo_events(total_dur_ms))
+    return _ass_header(
+        portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge, frame_size=frame_size, demo=demo,
+    ) + "\n".join(events) + "\n"
 
 
 def build_ass_segments(
     segments, words: tuple[Word, ...] | list[Word], *, portrait: bool,
     hook_overlay: dict | None = None, time_offset_ms: int = 0,
     aigc_badge: bool = False, total_dur_ms: int = 0,
+    frame_size: tuple[int, int] | None = None, demo: bool = False,
 ) -> str:
     """段式 ASS（P2-2/P2-3）：每段取段内词，时间按段累计偏移到输出时间轴。
 
@@ -201,7 +219,11 @@ def build_ass_segments(
         acc += seg.duration_ms
     if aigc_badge:
         events.extend(_aigc_events(total_dur_ms))
-    return _ass_header(portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge) + "\n".join(events) + "\n"
+    if demo:
+        events.extend(_demo_events(total_dur_ms))
+    return _ass_header(
+        portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge, frame_size=frame_size, demo=demo,
+    ) + "\n".join(events) + "\n"
 
 
 def _ass_filter_path(path: Path) -> str:
@@ -448,17 +470,21 @@ class FfmpegRenderer:
 
         # 2) ASS：逐词字幕（前置段偏移）+ L1 贴片 + AIGC 显式角标；最后烧录
         ass_path: Path | None = None
-        need_ass = (plan.subtitles and (plan.words or plan.hook_overlay)) or plan.aigc_badge
+        subtitle_words = plan.words if plan.subtitles else ()
+        need_ass = bool(subtitle_words or plan.hook_overlay or plan.aigc_badge or plan.demo_watermark)
         if need_ass:
             offset_ms = int(prepend_dur_s * 1000)
-            badge_kwargs = dict(aigc_badge=plan.aigc_badge, total_dur_ms=int(total_dur_s * 1000))
+            badge_kwargs = dict(
+                aigc_badge=plan.aigc_badge, total_dur_ms=int(total_dur_s * 1000),
+                frame_size=plan.frame_size, demo=plan.demo_watermark,
+            )
             if segments is not None:
                 ass_text = build_ass_segments(
-                    segments, plan.words, portrait=plan.portrait,
+                    segments, subtitle_words, portrait=plan.portrait,
                     hook_overlay=plan.hook_overlay, time_offset_ms=offset_ms, **badge_kwargs,
                 )
             else:
-                clip_words = [w for w in plan.words if w.end_ms > start_ms and w.start_ms < end_ms]
+                clip_words = [w for w in subtitle_words if w.end_ms > start_ms and w.start_ms < end_ms]
                 ass_text = build_ass(
                     clip_words, start_ms, end_ms, portrait=plan.portrait,
                     hook_overlay=plan.hook_overlay, time_offset_ms=offset_ms, **badge_kwargs,
@@ -534,9 +560,15 @@ class FfmpegRenderer:
             f",afade=t=out:st={max(0.0, total_dur_s - FADE_S):.3f}:d={FADE_S}"
         )
         vf_parts: list[str] = []
-        if plan.portrait:
-            # v1 中心裁切 9:16（人物取景后续批，回执如实记录模式）
-            vf_parts.append("scale=-2:1920,crop=1080:1920")
+        frame = plan.frame_size or ((1080, 1920) if plan.portrait else None)
+        if frame:
+            w, h = frame
+            # 先以源显示宽度归一非方像素，再等比缩放、居中裁切；不拉伸。
+            vf_parts.extend([
+                "scale='max(2,trunc(iw*sar/2)*2)':ih", "setsar=1",
+                f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2",
+                f"crop={w}:{h}", "setsar=1",
+            ])
         if ass_path is not None:
             vf_parts.append(f"ass={_ass_filter_path(ass_path)}")  # 字幕最后烧
         vf_post = ",".join(vf_parts) if vf_parts else "null"
@@ -603,10 +635,12 @@ class FfmpegRenderer:
                 "platform": plan.platform,
                 "portrait": plan.portrait,
                 "portrait_mode": "center_crop_v1" if plan.portrait else None,
+                "frame_size": list(frame) if frame else None,
+                "demo_watermark": plan.demo_watermark,
                 "snap": snap_meta,
                 "start_ms": start_ms, "end_ms": end_ms,
                 "loudnorm": {"target": plan.target_lufs, "measured_I": measured["input_i"]},
-                "subtitles": "ass_word_highlight" if ass_path else None,
+                "subtitles": "ass_word_highlight" if ass_path and subtitle_words else None,
                 "selfcheck": {
                     "duration_s": round(out_dur, 3),
                     "streams": sorted(kinds),

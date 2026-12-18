@@ -88,6 +88,12 @@ class DraftBody(BaseModel):
 
 class PackBody(BaseModel):
     platforms: list[str] = ["douyin"]
+    demo: bool = False
+
+
+class OwnershipBody(BaseModel):
+    platforms: list[str]
+    confirmed: bool = False
 
 
 class EvidenceBody(BaseModel):
@@ -131,7 +137,8 @@ class ProjectBody(BaseModel):
 
 class RenderBody(BaseModel):
     platform: str = "douyin"
-    portrait: bool = True
+    portrait: bool | None = None
+    demo: bool = False
     subtitles: bool = True
     # P2-2/P2-3 剪辑开关
     debreath: bool = False          # 去气口三重判定
@@ -376,9 +383,17 @@ def create_app(
 
     @app.post("/studio/projects/{pid}/render")
     def render_project(pid: str, body: RenderBody):
+        from studio.export.platforms import get_platform
+
         with sf() as s:
             if s.get(StudioProject, pid) is None:
                 raise HTTPException(status_code=404, detail=f"项目不存在: {pid}")
+        try:
+            preset = get_platform(body.platform)
+        except ValueError as e:
+            raise _bad_request(e)
+        if body.portrait is not None and body.portrait != (preset["height"] > preset["width"]):
+            raise HTTPException(status_code=400, detail=f"画幅由目标平台决定：{preset['name']} 为 {preset['aspect']}")
         with lock:
             if pid in running:
                 raise HTTPException(status_code=409, detail="项目管线运行中")
@@ -388,7 +403,7 @@ def create_app(
         def worker():
             try:
                 Pipeline(settings, ctx, sf, registry=reg).render_project(
-                    pid, platform=body.platform, portrait=body.portrait,
+                    pid, platform=body.platform, portrait=body.portrait, demo=body.demo,
                     subtitles=body.subtitles, debreath=body.debreath,
                     filler_cut=body.filler_cut, keep_breath_ms=body.keep_breath_ms,
                     cold_open=body.cold_open, cold_open_jumpcut=body.cold_open_jumpcut,
@@ -468,14 +483,26 @@ def create_app(
 
     @app.post("/studio/projects/{pid}/pack")
     def publish_pack(pid: str, body: PackBody):
-        from studio.export.pack import PackError, build_pack
+        from studio.export.pack import PackConflict, PackError, build_pack
 
         out_dir = settings.data_dir / "projects" / pid / "pack"
         try:
-            return build_pack(sf, pid, body.platforms, out_dir)
+            return build_pack(sf, pid, body.platforms, out_dir, demo=body.demo)
+        except PackConflict as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except PackError as e:
             raise _bad_request(e)
         except ValueError as e:
+            raise _bad_request(e)
+
+    @app.post("/studio/projects/{pid}/ownership")
+    def project_ownership(pid: str, body: OwnershipBody):
+        from studio.export.delivery import DeliveryError
+        from studio.export.rights import declare_owned_material
+
+        try:
+            return declare_owned_material(sf, pid, body.platforms, confirmed=body.confirmed)
+        except (DeliveryError, ValueError) as e:
             raise _bad_request(e)
 
     @app.get("/studio/platforms")
@@ -580,11 +607,19 @@ def create_app(
         from pathlib import Path
 
         from fastapi.responses import FileResponse
+        from studio.export.pack import PackConflict, validate_pack_download
 
         with sf() as s:
             a = s.get(StudioArtifact, aid)
             if a is None:
                 raise HTTPException(status_code=404, detail=f"产物不存在: {aid}")
+            if a.kind == "publish_pack":
+                try:
+                    validate_pack_download(s, a)
+                except PackConflict as e:
+                    raise HTTPException(status_code=409, detail=str(e)) from e
+            if a.kind == "mp4" and (a.meta or {}).get("mock"):
+                raise HTTPException(status_code=409, detail="模拟占位文件不是视频，请使用 FFmpeg 重新渲染")
             path, kind = a.file_path, a.kind
         p = Path(path)
         if not p.is_file():

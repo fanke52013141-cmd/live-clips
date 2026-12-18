@@ -30,17 +30,19 @@ from studio.engines.base import (
 )
 from studio.engines.cache import TranscriptCache, file_fingerprint, make_cache_key
 from studio.engines.registry import EngineRegistry, EngineUnavailable
+from studio.export.delivery import DELIVERY_SCHEMA, check_encoded_media, file_hash, media_revision, newest_transcript
+from studio.export.platforms import get_platform
 from studio.models import (
     StudioArtifact,
     StudioCandidate,
     StudioMaterial,
     StudioProject,
     StudioTask,
-    StudioTranscript,
 )
 from studio.pipeline.review import review_candidates
 from studio.pipeline.signals_context import apply_resonance, summarize_tracks
 from studio.prompts import resolve_prompt_body
+from studio.review_service import current_decisions
 from studio.settings import Settings
 
 
@@ -190,10 +192,12 @@ class Pipeline:
         cancel: threading.Event | None,
         sink: ProgressFn | None,
         degraded: list[dict],
-    ) -> tuple[list[str], list[dict], list[dict], bool]:
+    ) -> tuple[list[str], list[dict], list[dict], bool, str]:
         self._check_cancel(cancel)
         res = self._registry.resolve("llm")
         degraded.extend({"engine": d.engine, "reason": d.reason} for d in res.degraded)
+        if not (res.name.startswith("mock") or tr.engine.startswith("mock")):
+            tracks.pop("mock", None)  # 真实选段不让演示弹幕参与评分或生成文案
         timeline = "\n".join(
             f"{i}|{s.start_ms}|{s.end_ms}|{s.text}" for i, s in enumerate(tr.sentences)
         )
@@ -250,7 +254,7 @@ class Pipeline:
                 ids.append(row.id)
             s.commit()
         self._emit(task_id, ProgressEvent("analyzing", 1, 1, "批", f"候选 {len(ids)} 条"), sink, degraded)
-        return ids, discarded, review_log, bool(pref_block)
+        return ids, discarded, review_log, bool(pref_block), res.name
 
     # ---------- 入口 ----------
 
@@ -296,12 +300,13 @@ class Pipeline:
         candidate_ids: list[str] = []
         review_log: list[dict] = []
         pref_applied = False
+        analysis_engine: str | None = None
         tracks: dict = {}  # 取消/失败早退时回执仍可构造（R-1 修复）
         try:
             tr = self._stage_transcribe(mat, task_id, cancel, progress, degraded)
             self._check_cancel(cancel)
             tracks = self._stage_signals(mat, task_id, cancel, progress, degraded)
-            candidate_ids, discarded, review_log, pref_applied = self._stage_analyze(
+            candidate_ids, discarded, review_log, pref_applied, analysis_engine = self._stage_analyze(
                 proj, tr, tracks, task_id, cancel, progress, degraded
             )
             status = "candidates_ready"
@@ -323,6 +328,8 @@ class Pipeline:
                 "preference_applied": pref_applied,
                 "signals": tracks,  # 审核台时间轴曲线数据源（R-1）
                 "word_level": tr.word_level if status == "candidates_ready" else None,
+                "analysis_engine": analysis_engine,
+                "transcript_engine": tr.engine if status == "candidates_ready" else None,
             }
             p = s.get(StudioProject, project_id)
             p.status = status
@@ -422,8 +429,9 @@ class Pipeline:
         self,
         project_id: str,
         *,
-        platform: str = "douyin",
-        portrait: bool = True,
+        platform: str | None = None,
+        portrait: bool | None = None,
+        demo: bool = False,
         subtitles: bool = True,
         debreath: bool = False,
         filler_cut: bool = False,
@@ -439,6 +447,13 @@ class Pipeline:
         cancel: threading.Event | None = None,
         progress: ProgressFn | None = None,
     ) -> PipelineResult:
+        platform = platform or ("bilibili" if portrait is False else "douyin")
+        preset = get_platform(platform)
+        frame_size = (preset["width"], preset["height"])
+        auto_portrait = frame_size[1] > frame_size[0]
+        if portrait is not None and portrait != auto_portrait:
+            raise ValueError(f"画幅由目标平台决定：{preset['name']} 为 {preset['aspect']}")
+        portrait = auto_portrait
         with self._sf() as s:
             project = s.get(StudioProject, project_id)
             if project is None:
@@ -451,15 +466,7 @@ class Pipeline:
                 duration_ms=material.duration_ms or 0,
                 danmaku_path=material.danmaku_path,
             )
-            adopted = s.execute(
-                select(StudioCandidate)
-                .where(
-                    StudioCandidate.project_id == project_id,
-                    StudioCandidate.layer == "clips1",
-                    StudioCandidate.adopted.is_(True),
-                )
-                .order_by(StudioCandidate.rank_score.desc())
-            ).scalars().all()
+            adopted = current_decisions(s, project_id, approved_only=True)
             if not adopted:
                 raise ValueError("无可渲染候选：请先在审核台采纳 clips1（渲染只读人工采纳结果）")
             clips = [
@@ -468,14 +475,29 @@ class Pipeline:
                     title=c.title or "", quote=c.quote or "", hook_plan=c.hook_plan,
                     rank_score=c.rank_score,
                 )
-                for c in adopted
+                for c, _ in adopted
             ]
-            tr_row = s.execute(
-                select(StudioTranscript)
-                .where(StudioTranscript.material_id == mat.material_id)
-                .order_by(StudioTranscript.created_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
+            tr_row = newest_transcript(s, mat.material_id)
+            revisions = {
+                c.id: media_revision(c, h, mat.fingerprint, tr_row) for c, h in adopted
+            }
+            analysis_origins: dict[str, tuple[str | None, str | None]] = {}
+            receipts = s.execute(
+                select(StudioTask.receipt).where(
+                    StudioTask.project_id == project_id, StudioTask.kind == "analyze",
+                    StudioTask.status == "done",
+                ).order_by(StudioTask.created_at.desc(), StudioTask.id.desc())
+            ).scalars()
+            for receipt in receipts:
+                origin = receipt or {}
+                for cid in origin.get("candidate_ids", []):
+                    analysis_origins.setdefault(cid, (
+                        origin.get("analysis_engine"), origin.get("transcript_engine"),
+                    ))
+            provenance = {
+                c.id: (*analysis_origins.get(c.parent_id, (None, None)), tr_row.engine if tr_row else None)
+                for c, _ in adopted
+            }
             words = (
                 tuple(Word(**w) for w in tr_row.words)
                 if tr_row is not None and tr_row.word_level
@@ -507,7 +529,7 @@ class Pipeline:
         degraded: list[dict] = []
         artifact_ids: list[str] = []
         render_log: list[dict] = []
-        out_dir = self._settings.data_dir / "projects" / project_id / "render"
+        out_dir = self._settings.data_dir / "projects" / project_id / "render" / platform / task_id
         try:
             res = self._registry.resolve("render")
             degraded.extend({"engine": d.engine, "reason": d.reason} for d in res.degraded)
@@ -519,6 +541,13 @@ class Pipeline:
                     progress, degraded,
                 )
                 out_path = out_dir / f"{clip.candidate_id}.mp4"
+                llm_origin, analysis_transcript, rendering_transcript = provenance[clip.candidate_id]
+                is_demo = demo or not all(
+                    e and not e.startswith("mock")
+                    for e in (llm_origin, analysis_transcript, rendering_transcript)
+                ) or res.name.startswith("mock")
+                if not is_demo and file_fingerprint(mat.file_path) != mat.fingerprint:
+                    raise ValueError("源素材内容已变化，请重新导入并审核后再渲染")
                 cuts, co_span, ff_span, edit_receipt = self._plan_edits(
                     clip, words, sentences, mat.file_path,
                     debreath=debreath, filler_cut=filler_cut,
@@ -543,16 +572,19 @@ class Pipeline:
                 }
                 overlay: dict | None = None
                 hook_audio: str | None = None
+                if demo and dec.l2:
+                    hook_receipt["skipped"].append("显式离线演示模式不调用 TTS")
                 if dec.l1:
                     llm_text = None
                     try:
-                        lres = self._registry.resolve("llm")
-                        out = lres.engine.chat_json(
-                            "你是钩子文案写手。为切片写一句不超过20字的悬念句，只输出 JSON。",
-                            f"标题: {clip.title}\n金句: {clip.quote}\n输出 {{\"text\": \"悬念句\"}}",
-                            {},
-                        )
-                        llm_text = out.get("text")
+                        lres = self._registry.resolve("llm") if not is_demo else None
+                        if lres is not None and not lres.name.startswith("mock"):
+                            out = lres.engine.chat_json(
+                                "你是钩子文案写手。为切片写一句不超过20字的悬念句，只输出 JSON。",
+                                f"标题: {clip.title}\n金句: {clip.quote}\n输出 {{\"text\": \"悬念句\"}}",
+                                {},
+                            )
+                            llm_text = out.get("text")
                     except Exception:
                         llm_text = None  # LLM 不可用 → 引擎回退标题/金句
                     hp = dict(clip.hook_plan or {})
@@ -571,7 +603,7 @@ class Pipeline:
                     else:
                         overlay = {"text": asset.text, "duration_s": asset.meta["duration_s"]}
                         hook_receipt["l1"] = overlay
-                if dec.l2:
+                if dec.l2 and not demo:
                     try:
                         hres = self._registry.resolve_name("edge_tts")
                         asset = hres.engine.generate(clip, self._ctx, lambda ev: None)
@@ -619,17 +651,37 @@ class Pipeline:
                     flash_forward=ff_span,
                     hook_overlay=overlay, hook_audio=hook_audio,
                     broll_image=broll, hook_video=gen_video, aigc_badge=aigc_badge,
+                    frame_size=frame_size, demo_watermark=is_demo,
                 )
 
                 def step(ev: ProgressEvent) -> None:
                     self._check_cancel(cancel)
 
                 art = res.engine.render(plan, step)
+                self._check_cancel(cancel)
+                meta = dict(art.meta)
+                delivery = {
+                    "schema": DELIVERY_SCHEMA, "render_id": task_id,
+                    "media_revision": revisions[clip.candidate_id],
+                    "mode": "demo" if is_demo or meta.get("mock") else "production",
+                    "analysis_engine": llm_origin, "analysis_transcript_engine": analysis_transcript,
+                    "render_transcript_engine": rendering_transcript, "render_engine": res.name,
+                }
+                if not meta.get("mock"):
+                    if Path(art.file_path).resolve() != out_path.resolve():
+                        raise ValueError("渲染器未返回该批次指定的成片文件")
+                    expected_duration = float((meta.get("selfcheck") or {}).get("duration_s") or 0)
+                    delivery["media"] = check_encoded_media(
+                        out_path, *frame_size, expected_duration=expected_duration,
+                        expect_aigc_metadata=aigc_badge,
+                    )
+                    delivery["sha256"] = file_hash(out_path)
+                meta["delivery"] = delivery
                 with self._sf() as s:
                     row = StudioArtifact(
                         project_id=project_id, candidate_id=clip.candidate_id,
                         kind="mp4", platform=platform, file_path=art.file_path,
-                        size_bytes=art.size_bytes, meta=art.meta,
+                        size_bytes=art.size_bytes, meta=meta,
                         # 稳定内容 ID（P3 回流对账键）：项目+候选决定，重渲染不变
                         content_id=f"{project_id[:8]}-{clip.candidate_id[:8]}",
                     )
@@ -640,7 +692,7 @@ class Pipeline:
                 entry = {
                     "candidate_id": clip.candidate_id,
                     "artifact_id": artifact_ids[-1],
-                    "meta": art.meta,
+                    "meta": meta,
                     "edits": edit_receipt,
                     "hooks": hook_receipt,
                 }
@@ -648,10 +700,14 @@ class Pipeline:
                 try:
                     from studio.engines.cover import select_cover
 
+                    if meta.get("mock"):
+                        raise ValueError("模拟渲染无可播放视频，跳过封面")
                     cover_meta = select_cover(
                         art.file_path, 0, int((art.meta.get("end_ms", clip.end_ms) - art.meta.get("start_ms", clip.start_ms))),
                         out_dir / f"{clip.candidate_id}_cover.jpg",
                     )
+                    cover_meta["source_artifact_id"] = entry["artifact_id"]
+                    cover_meta["sha256"] = file_hash(cover_meta["file_path"])
                     with self._sf() as s:
                         crow = StudioArtifact(
                             project_id=project_id, candidate_id=clip.candidate_id,

@@ -1,6 +1,6 @@
 # 源码 Web 服务启动指南
 
-普通用户优先使用 [README](README.md) 中的桌面客户端；本文用于 macOS/Linux 源码开发。容器部署见 [DOCKER.md](DOCKER.md)，桌面打包见 [BUILD_GUIDE.md](BUILD_GUIDE.md)。
+本文用于运行 [SliceStudio 主工作台](README.md) 的 macOS/Linux 源码 Web 服务。独立审核台演示请使用 [单独的启动指南](README.studio.md)。容器部署见 [DOCKER.md](DOCKER.md)，桌面打包见 [BUILD_GUIDE.md](BUILD_GUIDE.md)。
 
 ## 准备环境
 
@@ -44,3 +44,9 @@ celery -A backend.core.celery_app worker --loglevel=info --concurrency=1 -Q cele
 手动启动的进程没有脚本 PID 记录，请在各自终端用 Ctrl+C 停止。状态脚本检查已记录进程及 API/Web/Redis 可用性；Worker 进程存活不保证某个任务已经完成，任务队列与转写进度应查看 `logs/celery.log` 和项目页面。
 
 排错见 [FAQ](docs/FAQ.md)，入口与历史文件说明见 [仓库目录说明](docs/REPOSITORY_LAYOUT.md)。
+
+## 对外发布（默认关闭）
+
+本地预览、渲染和导出不需要开启对外发布。服务器默认不接受新的平台投稿、排期或重试；关闭期间不会自动重投旧任务。已经提交到平台的排期不会被自动撤销，可按实际状态单独取消。
+
+只有在你确认具备发布权限、配置自己的平台账号并明确准备启用时，才在本次使用的后端、CLI/MCP 和 Celery worker 进程统一设置 `AUTOCLIP_ENABLE_EXTERNAL_PUBLISH=1`，然后重启对应进程。开关不是平台授权，也不会把独立 SliceStudio 演示工作台切成可自动发布模式。本地体验或测试请保持关闭。

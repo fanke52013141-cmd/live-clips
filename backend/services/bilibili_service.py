@@ -18,6 +18,7 @@ import aiohttp
 from sqlalchemy.orm import Session
 
 from ..models.bilibili import BilibiliAccount, UploadRecord
+from backend.services.publish_policy import require_external_publish
 from ..schemas.bilibili import BilibiliAccountCreate, UploadRequest
 from ..utils.crypto import encrypt_data, decrypt_data
 
@@ -392,6 +393,7 @@ class BilibiliUploadService:
     
     def create_upload_record(self, project_id: UUID, upload_data: UploadRequest) -> UploadRecord:
         """创建投稿记录"""
+        require_external_publish()
         # 验证账号
         account = self.account_service.get_account(upload_data.account_id)
         if not account:
@@ -418,6 +420,7 @@ class BilibiliUploadService:
     
     async def upload_clip(self, record_id: int, video_path: str, max_retries: int = 3) -> bool:
         """上传单个切片 - 使用内置上传实现"""
+        require_external_publish()
         try:
             # 获取投稿记录
             record = self.db.query(UploadRecord).filter(UploadRecord.id == record_id).first()
@@ -499,6 +502,7 @@ class BilibiliUploadService:
 
     def retry_upload_task(self, record_id: int) -> bool:
         """重试失败的投稿任务"""
+        require_external_publish()
         try:
             record = self.db.query(UploadRecord).filter(UploadRecord.id == record_id).first()
             if not record:
@@ -636,6 +640,7 @@ class BilibiliUploadService:
     
     def upload_clip_sync(self, record_id: int, video_path: str, max_retries: int = 3) -> bool:
         """同步版本的上传单个切片"""
+        require_external_publish()
         try:
             # 获取投稿记录
             record = self.db.query(UploadRecord).filter(UploadRecord.id == record_id).first()
@@ -734,6 +739,7 @@ class BilibiliDirectUploader:
     
     async def _pre_upload(self, video_path: str) -> Optional[str]:
         """预上传，获取upload_id"""
+        require_external_publish()
         try:
             file_size = os.path.getsize(video_path)
             file_name = os.path.basename(video_path)
@@ -773,6 +779,7 @@ class BilibiliDirectUploader:
     
     async def _chunk_upload(self, video_path: str, upload_id: str, max_retries: int = 3) -> bool:
         """分片上传"""
+        require_external_publish()
         try:
             chunk_size = 2 * 1024 * 1024  # 2MB per chunk
             file_size = os.path.getsize(video_path)
@@ -792,6 +799,7 @@ class BilibiliDirectUploader:
                     
                     # 重试逻辑
                     for attempt in range(max_retries):
+                        require_external_publish()
                         try:
                             form_data = aiohttp.FormData()
                             form_data.add_field('chunk', chunk_data, filename=f'chunk_{chunk_index}')
@@ -837,6 +845,7 @@ class BilibiliDirectUploader:
     
     async def _merge_chunks(self, upload_id: str) -> bool:
         """合并分片"""
+        require_external_publish()
         try:
             headers = {
                 "Cookie": self.cookies,
@@ -871,6 +880,7 @@ class BilibiliDirectUploader:
     
     async def _submit_video(self, upload_id: str, metadata: dict) -> bool:
         """提交投稿"""
+        require_external_publish()
         try:
             headers = {
                 "Cookie": self.cookies,

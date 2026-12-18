@@ -16,6 +16,7 @@ from studio.models.entities import (
     StudioTask,
     StudioTranscript,
 )
+from studio.models.review_head import StudioReviewHead
 
 __all__ = [
     "Base",
@@ -24,6 +25,7 @@ __all__ = [
     "StudioTranscript",
     "StudioProject",
     "StudioCandidate",
+    "StudioReviewHead",
     "StudioTask",
     "StudioArtifact",
     "StudioPublication",

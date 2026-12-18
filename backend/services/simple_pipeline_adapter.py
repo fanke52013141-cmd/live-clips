@@ -40,22 +40,7 @@ STUDIO_PRODUCTION_MESSAGE = '正在制作可发布成片'
 TRANSCRIBE_START_SUBPERCENT = 5
 TRANSCRIBE_DONE_SUBPERCENT = 100
 
-def _plan_source_window(project_id: str):
-    """Absolute (start, end) seconds from plan.overrides.source_window, or None (T2)."""
-    try:
-        from backend.services.studio import store
-        plan = (store.read(project_id) or {}).get('plan') or {}
-        window = (plan.get('overrides') or {}).get('source_window')
-        if not isinstance(window, dict):
-            return None
-        start = float(window.get('start', 0) or 0)
-        end = float(window['end'])
-        if end <= start or start < 0:
-            return None
-        return start, end
-    except Exception:  # noqa: BLE001 — never block transcription on a missing plan
-        logger.debug('source_window lookup failed', exc_info=True)
-        return None
+_plan_source_window = pipeline_resume.plan_source_window
 
 
 def _cut_audio_window(video: Path, start: float, end: float, out_wav: Path) -> Path:
@@ -263,7 +248,8 @@ class SimplePipelineAdapter:
         logger.info(f"使用类别提示词: {category}")
         return get_prompt_files(category)
         
-    async def _generate_subtitle_automatically(self, video_path: str, metadata_dir: Path) -> Path:
+    async def _generate_subtitle_automatically(self, video_path: str, metadata_dir: Path, *,
+                                               window: pipeline_resume.SourceWindow = None) -> Path:
         """
         自动生成字幕文件
         
@@ -298,7 +284,6 @@ class SimplePipelineAdapter:
                 logger.info("尝试使用所选转写服务生成字幕")
                 output_path = metadata_dir / f"{video_file_path.stem}.srt"
                 from backend.utils.transcription_progress import reporting
-                window = _plan_source_window(self.project_id)
                 asr_input = video_file_path
                 temp_audio = None
                 shift = 0.0
@@ -456,8 +441,13 @@ class SimplePipelineAdapter:
             # The one preflight (#418 rewrite), before any paid call, SRT attached or not: the source is decided
             # first (unreadable / under 1 s / too short / no audio without SRT), then transcription.
             from backend.services.studio import preflight
-            checked = preflight.preflight(preflight.ResolvedInputs(
-                Path(input_video_path), Path(input_srt_path) if input_srt_path else None, entry='content'))
+            video_path = Path(input_video_path)
+            window = _plan_source_window(self.project_id)
+            srt_candidate = pipeline_resume.subtitle_candidate(
+                video_path, metadata_dir, Path(input_srt_path) if input_srt_path else None,
+                source_window=window, fresh=fresh,
+            )
+            checked = preflight.preflight(preflight.ResolvedInputs(video_path, srt_candidate, entry='content'))
             if checked.source_failure is not None:
                 raise checked.source_failure
             if not checked.ok:
@@ -470,15 +460,12 @@ class SimplePipelineAdapter:
             checkpoint(self.project_id)
 
             # Clear or decide resume before transcription / model steps
-            video_path = Path(input_video_path)
-            srt_candidate = Path(input_srt_path) if input_srt_path else (video_path.parent / 'input.srt')
             if fresh:
                 pipeline_resume.clear_pipeline_cache(metadata_dir, raw_dir=video_path.parent)
-                input_srt_path = None
-                srt_candidate = video_path.parent / 'input.srt'
             decision = pipeline_resume.decide_resume(
                 video=video_path,
-                srt=srt_candidate if srt_candidate.is_file() else None,
+                srt=srt_candidate,
+                source_window=window,
                 metadata_dir=metadata_dir,
                 prompt_files=prompt_files,
                 fresh=fresh,
@@ -486,7 +473,7 @@ class SimplePipelineAdapter:
                 invalidate=True,
             ) if resume else {
                 'resumed_from': 'none',
-                'skip_transcription': bool(input_srt_path and Path(input_srt_path).exists()),
+                'skip_transcription': srt_candidate is not None,
                 'start_step': 'step1',
                 'reuse_steps': frozenset(),
                 'stamp_ok': False,
@@ -502,20 +489,21 @@ class SimplePipelineAdapter:
             # 阶段2: 字幕处理
             emit_progress(self.project_id, "SUBTITLE", "开始字幕处理")
             
-            if decision['skip_transcription'] and srt_candidate.is_file():
+            origin = {}
+            if srt_candidate is not None and srt_candidate.is_file():
+                # Fresh clears analysis and generated ASR only, not supplied subtitles.
                 logger.info(f"R3: 复用现有SRT文件: {srt_candidate}")
                 srt_path = srt_candidate
-            elif input_srt_path and Path(input_srt_path).exists() and not fresh:
-                logger.info(f"使用现有SRT文件: {input_srt_path}")
-                srt_path = Path(input_srt_path)
+                previous = pipeline_resume.read_stamp(metadata_dir) or {}
+                if previous.get('asr_location') == 'metadata' and srt_path.parent != metadata_dir:
+                    origin = {'srt_origin': 'attached'}
             else:
                 from backend.utils.speech_recognizer import SpeechRecognitionError
                 from backend.services.cloud_transcription import CloudTranscriptionError
-                # OP-3.2 字幕预取：下载期间后台已用音频小流转出的字幕先收货，
-                # 没有预取 / 预取失败 / 等待超时（含预取进程消失）都回退整段转写。
+                # 下载时后台预取的字幕优先；限时、强制重做或预取失败则按当前范围转写。
                 try:
                     from backend.services import subtitle_prefetch
-                    prefetch_srt = subtitle_prefetch.wait_for_prefetch(video_path.parent)
+                    prefetch_srt = None if window or fresh else subtitle_prefetch.wait_for_prefetch(video_path.parent)
                 except Exception as error:  # noqa: BLE001 - 预取等待绝不阻断主流程
                     logger.warning('字幕预取等待异常，回退普通转写: %s', type(error).__name__)
                     prefetch_srt = None
@@ -523,15 +511,14 @@ class SimplePipelineAdapter:
                     logger.info(f"R3: 消费字幕预取结果: {prefetch_srt}")
                     srt_path = prefetch_srt
                     emit_progress(self.project_id, "SUBTITLE", "AI字幕生成完成", subpercent=TRANSCRIBE_DONE_SUBPERCENT)
-                    pipeline_resume.write_stamp(
-                        metadata_dir, video=video_path, prompt_files=prompt_files,
-                        extra={'srt_origin': 'asr'},
-                    )
+                    origin = {'srt_origin': 'asr', 'asr_location': 'raw', 'asr_window': None}
                 else:
                     logger.warning("没有SRT文件，尝试自动生成字幕")
                     try:
                         with llm_usage.timed("transcribe"):
-                            srt_path = await self._generate_subtitle_automatically(input_video_path, metadata_dir)
+                            srt_path = await self._generate_subtitle_automatically(
+                                input_video_path, metadata_dir, **({'window': window} if window else {}),
+                            )
                     except CloudTranscriptionError as e:
                         raise cloud_transcription_failure(e) from e
                     except SpeechRecognitionError as e:
@@ -540,15 +527,23 @@ class SimplePipelineAdapter:
                         # 以前这里写一个空大纲然后一路「成功」到底，用户看到的是 Completed · 0 切片
                         raise missing_subtitle_failure()
                     logger.info(f"自动生成字幕成功: {srt_path}")
-                    # Stamp source fingerprint as soon as transcription is accepted.
-                    # P1 #6: mark ASR origin so 「从头重做」 can safely delete only Whisper/cloud SRT.
-                    pipeline_resume.write_stamp(
-                        metadata_dir, video=video_path, prompt_files=prompt_files,
-                        extra={'srt_origin': 'asr'},
-                    )
+                    origin = {'srt_origin': 'asr', 'asr_location': 'metadata',
+                              'asr_window': list(window) if window else None}
+
+            # Snapshot what this run actually read before filtering. Re-reading on every
+            # step would stamp late edits as though the old analysis had used them.
+            srt_sha256 = pipeline_resume.subtitle_digest(srt_path)
+
+            def write_checkpoint():
+                pipeline_resume.write_stamp(
+                    metadata_dir, video=video_path, prompt_files=prompt_files,
+                    source_window=window, srt_sha256=srt_sha256, extra=origin,
+                )
+
+            if origin:
+                write_checkpoint()  # Retry a failed model call without repeating successful ASR.
 
             # T2: existing / platform SRT still needs the source_window filter (ASR path already applied it).
-            window = _plan_source_window(self.project_id)
             if window and srt_path and Path(srt_path).is_file():
                 start, end = window
                 filtered = metadata_dir / 'source_window.srt'
@@ -583,7 +578,7 @@ class SimplePipelineAdapter:
                 outlines, timeline_data, scored_clips = [], [], titled_clips
                 emit_progress(self.project_id, "HIGHLIGHT", "片段挑选完成", subpercent=40)
                 # one-pass wrote step4; refresh stamp so next retry can skip
-                pipeline_resume.write_stamp(metadata_dir, video=video_path, prompt_files=prompt_files)
+                write_checkpoint()
             else:
                 # Step 1: 大纲提取（字幕为空 / 模型全部失败 / 无法解析时由 step1 自己抛 PipelineFailure）
                 if 'step1' in reuse_steps:
@@ -593,7 +588,7 @@ class SimplePipelineAdapter:
                     logger.info("执行Step 1: 大纲提取")
                     llm_usage.set_stage("outline")
                     outlines = run_step1_outline(srt_path, metadata_dir=metadata_dir, prompt_files=prompt_files)
-                    pipeline_resume.write_stamp(metadata_dir, video=video_path, prompt_files=prompt_files)
+                    write_checkpoint()
                 emit_progress(self.project_id, "SUBTITLE", "字幕处理完成", subpercent=100)  # never behind the transcription band
             
                 # 阶段3: 内容分析
@@ -611,7 +606,7 @@ class SimplePipelineAdapter:
                         metadata_dir=metadata_dir,
                         prompt_files=prompt_files,
                     )
-                    pipeline_resume.write_stamp(metadata_dir, video=video_path, prompt_files=prompt_files)
+                    write_checkpoint()
                 if not timeline_data:
                     # Step 2 normally raises its observed failure. Keep the legacy
                     # fallback for callers returning [] without diagnostic data.
@@ -630,7 +625,7 @@ class SimplePipelineAdapter:
                         metadata_dir=metadata_dir,
                         prompt_files=prompt_files,
                     )
-                    pipeline_resume.write_stamp(metadata_dir, video=video_path, prompt_files=prompt_files)
+                    write_checkpoint()
                 if not scored_clips:
                     from backend.pipeline.step3_scoring import resolve_min_score_threshold
                     raise PipelineFailure(
@@ -655,7 +650,7 @@ class SimplePipelineAdapter:
                         metadata_dir=str(metadata_dir),
                         prompt_files=prompt_files,
                     )
-                    pipeline_resume.write_stamp(metadata_dir, video=video_path, prompt_files=prompt_files)
+                    write_checkpoint()
                 emit_progress(self.project_id, "HIGHLIGHT", "标题生成完成", subpercent=40)
             
             if clips_only:
@@ -718,7 +713,7 @@ class SimplePipelineAdapter:
             logger.info(f"项目处理完成: {self.project_id}")
             # Final stamp so the next retry can skip matching steps.
             try:
-                pipeline_resume.write_stamp(metadata_dir, video=Path(input_video_path), prompt_files=prompt_files)
+                write_checkpoint()
             except Exception as error:  # noqa: BLE001
                 logger.debug('R3 stamp write skipped: %s', type(error).__name__)
             return {

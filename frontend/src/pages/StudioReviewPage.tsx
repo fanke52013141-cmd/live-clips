@@ -204,8 +204,8 @@ export default function StudioReviewPage() {
               await studioApi.cancel(pid); void refresh()
             }}>取消</Button>
             <Link to={`/studio/transcript/${pid}`}><Button>逐字稿</Button></Link>
-            <Link to="/studio/render"><Button>渲染审阅</Button></Link>
-            <Link to="/studio/compliance"><Button>合规发布</Button></Link>
+            <Link to={`/studio/render?project=${encodeURIComponent(pid)}`}><Button>渲染审阅</Button></Link>
+            <Link to={`/studio/compliance?project=${encodeURIComponent(pid)}`}><Button>合规发布</Button></Link>
           </>
         )}
       </Space>

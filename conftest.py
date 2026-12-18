@@ -16,8 +16,9 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-if not os.environ.get("AUTOCLIP_DATA_DIR"):
-    _test_data_dir = os.path.join(tempfile.gettempdir(), "autoclip-pytest-data")
+_test_data_dir = os.environ.get("AUTOCLIP_DATA_DIR")
+if not _test_data_dir:
+    _test_data_dir = tempfile.mkdtemp(prefix="autoclip-pytest-data-")
     os.environ["AUTOCLIP_DATA_DIR"] = _test_data_dir
 if not os.environ.get("DATABASE_URL"):
     _db_dir = os.path.join(_test_data_dir, "data")

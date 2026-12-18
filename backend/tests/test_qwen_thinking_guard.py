@@ -91,9 +91,7 @@ def _fake_openai(monkeypatch):
             clients.append(kwargs)
             self.chat = SimpleNamespace(completions=Completions())
 
-    module = types.ModuleType('openai')
-    module.OpenAI = Client
-    monkeypatch.setitem(sys.modules, 'openai', module)
+    monkeypatch.setattr("openai.OpenAI", Client)
     monkeypatch.delenv('OPENAI_BASE_URL', raising=False)
     return calls, clients
 
@@ -114,11 +112,11 @@ def test_openai_provider_relay_payload_is_unchanged(monkeypatch):
 
 
 def test_openai_client_has_explicit_timeout_and_one_sdk_retry(monkeypatch):
-    import httpx
+    from openai import Timeout
     _, clients = _fake_openai(monkeypatch)
     lp.OpenAIProvider(api_key='sk-test', model_name='qwen3.8-flash', base_url=CN)
     timeout = clients[0]['timeout']
-    assert isinstance(timeout, httpx.Timeout) and timeout.read == lp.LLM_READ_TIMEOUT_SEC and timeout.connect == lp.LLM_CONNECT_TIMEOUT_SEC
+    assert isinstance(timeout, Timeout) and timeout.read == lp.LLM_READ_TIMEOUT_SEC and timeout.connect == lp.LLM_CONNECT_TIMEOUT_SEC
     assert clients[0]['max_retries'] == lp.LLM_SDK_MAX_RETRIES == 1
 
 

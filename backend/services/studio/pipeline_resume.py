@@ -21,6 +21,38 @@ STEP_ARTIFACTS: tuple[tuple[str, str], ...] = (
 
 RESUMED_FROM_VALUES = ('none', 'subtitle', 'step1', 'step2', 'step3', 'step4')
 
+SourceWindow = tuple[float, float] | None
+
+
+def plan_source_window(project_id: str) -> SourceWindow:
+    """The same absolute time range for prefetch, analysis and read-only resume hints."""
+    try:
+        from backend.services.studio import store
+        plan = (store.read(project_id) or {}).get('plan') or {}
+        window = (plan.get('overrides') or {}).get('source_window')
+        if not isinstance(window, dict):
+            return None
+        start = float(window.get('start', 0) or 0)
+        end = float(window['end'])
+        return (start, end) if 0 <= start < end else None
+    except Exception:  # noqa: BLE001 — legacy projects may have no plan
+        logger.debug('source_window lookup failed', exc_info=True)
+        return None
+
+
+def subtitle_digest(srt: Path | None) -> str | None:
+    """Hash the actual input, not a derived window copy or the subtitle's mtime."""
+    if srt is None:
+        return None
+    try:
+        with Path(srt).open('rb') as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(128 * 1024), b''):
+                digest.update(chunk)
+            return digest.hexdigest() if stream.tell() else None
+    except OSError:
+        return None
+
 
 def source_fingerprint(video: Path) -> dict[str, Any]:
     video = Path(video)
@@ -108,7 +140,8 @@ def read_stamp(metadata_dir: Path) -> dict[str, Any] | None:
 
 
 def write_stamp(metadata_dir: Path, *, video: Path, prompt_files: dict | None = None,
-                extra: dict | None = None) -> dict[str, Any]:
+                extra: dict | None = None, source_window: SourceWindow = None,
+                srt_sha256: str | None = None) -> dict[str, Any]:
     metadata_dir = Path(metadata_dir)
     metadata_dir.mkdir(parents=True, exist_ok=True)
     prev = read_stamp(metadata_dir) or {}
@@ -121,10 +154,15 @@ def write_stamp(metadata_dir: Path, *, video: Path, prompt_files: dict | None = 
     stamp = {
         **({'source': source} if source is not None else {}),
         **current_model_stamp(prompt_files),
+        'srt_sha256': srt_sha256 or subtitle_digest(Path(video).parent / 'input.srt'),
+        'source_window': list(source_window) if source_window else None,
     }
     # P1 #6: keep srt_origin across step refreshes unless extra overrides it.
     if 'srt_origin' in prev and not (extra and 'srt_origin' in extra):
         stamp['srt_origin'] = prev['srt_origin']
+        if prev['srt_origin'] == 'asr':
+            stamp['asr_window'] = prev.get('asr_window')
+            stamp['asr_location'] = prev.get('asr_location', 'raw')
     if extra:
         stamp.update(extra)
     (metadata_dir / STAMP_NAME).write_text(json.dumps(stamp, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -141,6 +179,9 @@ def record_srt_origin(metadata_dir: Path, origin: str, *, video: Path | None = N
     metadata_dir.mkdir(parents=True, exist_ok=True)
     stamp = read_stamp(metadata_dir) or {}
     stamp['srt_origin'] = origin
+    # A newly landed subtitle must not validate the previous run's highlights.
+    for field in ('srt_sha256', 'asr_window', 'asr_location'):
+        stamp.pop(field, None)
     if video is not None:
         try:
             stamp['source'] = source_fingerprint(video)
@@ -172,14 +213,42 @@ def model_matches(stamp: dict | None, prompt_files: dict | None = None) -> bool:
     )
 
 
-def srt_reusable(video: Path, srt: Path | None, stamp: dict | None) -> bool:
+def srt_reusable(video: Path, srt: Path | None, stamp: dict | None, *,
+                 source_window: SourceWindow = None) -> bool:
     """True when input.srt exists and matches the stamped source (or legacy: srt exists, no stamp)."""
     if not srt or not Path(srt).is_file():
         return False
     if stamp is None:
         # Legacy projects without a stamp: keep prior behavior (use existing srt).
         return True
+    if stamp.get('srt_origin') in ('attached', 'platform') and not stamp.get('source'):
+        # URL imports can receive the attached SRT before the movie has landed.
+        return True
+    if stamp.get('srt_origin') == 'asr' and stamp.get('asr_window') is not None:
+        if not source_window or stamp['asr_window'] != list(source_window):
+            return False
     return source_matches(stamp, Path(video))
+
+
+def subtitle_candidate(video: Path, metadata_dir: Path, provided: Path | None = None, *,
+                       source_window: SourceWindow = None, fresh: bool = False) -> Path | None:
+    """Resolve an attachment or a matching ASR cache before the transcription gate.
+
+    Normal ASR writes metadata/<stem>.srt; prefetch writes raw/input.srt.
+    A filtered source_window.srt is never a new source.
+    """
+    stamp = read_stamp(metadata_dir) or {}
+    candidate = provided or video.parent / 'input.srt'
+    if candidate.is_file():
+        if stamp.get('srt_origin') != 'asr' or stamp.get('asr_location') == 'metadata':
+            return candidate
+    elif stamp.get('asr_location') == 'metadata' and stamp.get('srt_sha256'):
+        candidate = metadata_dir / f'{video.stem}.srt'
+    else:
+        return None
+    if not fresh and srt_reusable(video, candidate, stamp, source_window=source_window):
+        return candidate
+    return None
 
 
 def step_artifact_path(metadata_dir: Path, step: str) -> Path:
@@ -218,6 +287,7 @@ def decide_resume(
     fresh: bool = False,
     clips_only: bool = False,
     invalidate: bool = False,
+    source_window: SourceWindow = None,
 ) -> dict[str, Any]:
     """Decide what to skip.
 
@@ -246,8 +316,14 @@ def decide_resume(
         }
 
     stamp = read_stamp(metadata_dir)
-    skip_transcription = srt_reusable(video, srt, stamp)
-    stamp_ok = model_matches(stamp, prompt_files)
+    skip_transcription = srt_reusable(video, srt, stamp, source_window=source_window)
+    # Legacy stamps lack a digest: retain the caption but rebuild derived analysis once.
+    stamp_ok = bool(
+        skip_transcription and stamp and stamp.get('srt_sha256')
+        and stamp.get('source_window') == (list(source_window) if source_window else None)
+        and stamp['srt_sha256'] == subtitle_digest(srt)
+        and model_matches(stamp, prompt_files)
+    )
 
     if not stamp_ok and invalidate:
         # P1 #7: invalidate stale step2/3/4 from the previous model/prompt.
@@ -346,6 +422,11 @@ def clear_step_artifacts(metadata_dir: Path) -> None:
     scored = metadata_dir / 'step3_all_scored.json'
     if scored.is_file():
         scored.unlink()
+    # Exports read step1 chunks before the source SRT. On a one-pass rerun
+    # there is no new step1, so retire the old manifest (including legacy globs).
+    chunks = metadata_dir / 'step1_srt_chunks'
+    if chunks.is_dir():
+        (chunks / 'manifest.json').write_text('[]', encoding='utf-8')
 
 
 def clear_pipeline_cache(metadata_dir: Path, *, raw_dir: Path | None = None) -> None:
@@ -363,7 +444,7 @@ def clear_pipeline_cache(metadata_dir: Path, *, raw_dir: Path | None = None) -> 
         stamp_path = metadata_dir / STAMP_NAME
         if stamp_path.is_file():
             stamp_path.unlink()
-    if raw_dir is not None and srt_origin == 'asr':
+    if raw_dir is not None and srt_origin == 'asr' and stamp.get('asr_location') != 'metadata':
         srt = Path(raw_dir) / 'input.srt'
         if srt.is_file():
             srt.unlink()
@@ -379,7 +460,8 @@ def resume_point_for_project(project_id: str) -> dict[str, Any] | None:
             return None
         project_dir = get_project_directory(project_id)
         metadata_dir = project_dir / 'metadata'
-        srt = Path(video).parent / 'input.srt'
+        window = plan_source_window(project_id)
+        srt = subtitle_candidate(Path(video), metadata_dir, source_window=window)
         prompt_files = None
         try:
             from backend.core.shared_config import get_prompt_files
@@ -390,7 +472,8 @@ def resume_point_for_project(project_id: str) -> dict[str, Any] | None:
         # surface as done / step resume rather than 「只从字幕继续」 (P2 #11).
         decision = decide_resume(
             video=Path(video),
-            srt=srt if srt.is_file() else None,
+            srt=srt,
+            source_window=window,
             metadata_dir=metadata_dir,
             prompt_files=prompt_files,
             fresh=False,

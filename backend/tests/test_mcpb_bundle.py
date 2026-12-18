@@ -79,8 +79,10 @@ def test_blank_user_config_does_not_override_desktop_settings(monkeypatch):
 @pytest.mark.stdlib_only
 def test_docs_explain_pack_and_do_not_publish():
     guide = (ROOT / 'docs' / 'CLI_AND_MCP.md').read_text(encoding='utf-8')
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-    english = (ROOT / 'README-EN.md').read_text(encoding='utf-8')
+    from scripts.check_readmes import UPSTREAM_README_DIR
+
+    readme = (ROOT / UPSTREAM_README_DIR / 'README.md').read_text(encoding='utf-8')
+    english = (ROOT / UPSTREAM_README_DIR / 'README-EN.md').read_text(encoding='utf-8')
     script = (ROOT / 'scripts' / 'pack_mcpb.py').read_text(encoding='utf-8')
     ignore = (ROOT / '.gitignore').read_text(encoding='utf-8')
     for text in (guide, readme, english):

@@ -13,6 +13,9 @@ from ..core.database import session_scope
 from ..models.bilibili import BilibiliAccount, BilibiliUploadRecord
 from ..services.bilibili_service import BilibiliAccountService, BilibiliUploadService
 from ..core.celery_app import celery_app
+from backend.services.publish_policy import (
+    ExternalPublishDisabled, PUBLISH_DISABLED_MESSAGE, external_publish_enabled, require_external_publish,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +88,7 @@ class UploadQueueService:
                  tags: str = "", account_id: Optional[int] = None, 
                  priority: TaskPriority = TaskPriority.NORMAL) -> str:
         """添加上传任务"""
+        require_external_publish()
         try:
             task_id = str(uuid4())
             task = UploadTask(
@@ -125,6 +129,7 @@ class UploadQueueService:
     
     def add_batch_tasks(self, tasks_data: List[Dict[str, Any]]) -> List[str]:
         """批量添加上传任务"""
+        require_external_publish()
         try:
             task_ids = []
             
@@ -149,6 +154,15 @@ class UploadQueueService:
     async def _process_queue(self):
         """处理任务队列"""
         try:
+            # A stopped queue must not drain itself when posting is enabled again.
+            if not external_publish_enabled():
+                for task in self.task_queue.values():
+                    if task.status == TaskStatus.QUEUED:
+                        task.status = TaskStatus.FAILED
+                        task.error_message = PUBLISH_DISABLED_MESSAGE
+                        task.updated_at = datetime.now()
+                return
+
             # 检查是否有空闲的处理槽位
             if len(self.processing_tasks) >= self.max_concurrent_uploads:
                 return
@@ -186,6 +200,7 @@ class UploadQueueService:
             
             logger.info(f"开始处理上传任务: {task.task_id}")
             
+            require_external_publish()
             # 提交到Celery
             celery_task = upload_video_task.delay(
                 task.task_id,
@@ -315,6 +330,7 @@ class UploadQueueService:
                         "created_at": task.created_at.isoformat()
                     }
                     for task in sorted(self.task_queue.values(), key=lambda t: (-t.priority.value, t.created_at))
+                    if task.status == TaskStatus.QUEUED
                 ],
                 "processing_details": [
                     {
@@ -336,6 +352,7 @@ class UploadQueueService:
 def upload_video_task(self, task_id: str, video_path: str, title: str, 
                      description: str, tags: str, account_id: int):
     """Celery上传任务"""
+    require_external_publish()
     try:
         # 更新任务进度
         self.update_state(state='PROGRESS', meta={'progress': 10})
@@ -378,6 +395,10 @@ def upload_video_task(self, task_id: str, video_path: str, title: str,
                 }
             raise Exception(upload_record.error_message or "上传失败")
 
+    except ExternalPublishDisabled:
+        # A policy change is terminal. Never schedule a retry that could post later.
+        raise
     except Exception as e:
         logger.error(f"Celery上传任务失败: {e}")
+        require_external_publish()
         raise self.retry(exc=e, countdown=60, max_retries=3)

@@ -10,8 +10,22 @@ from ..core.celery_app import celery_app
 from ..core.database import SessionLocal
 from ..services.bilibili_service import BilibiliUploadService
 from ..core.path_utils import get_project_output_directory
+from ..models.bilibili import UploadRecord
+from ..services.publish_policy import ExternalPublishDisabled, require_external_publish
 
 logger = logging.getLogger(__name__)
+
+
+def _check_posting(db: Session, record_id: int) -> None:
+    """Fail work waiting in Celery, but never rewrite completed/cancelled history."""
+    try:
+        require_external_publish()
+    except ExternalPublishDisabled as exc:
+        db.query(UploadRecord).filter(
+            UploadRecord.id == record_id, UploadRecord.status.in_(("pending", "processing")),
+        ).update({"status": "failed", "error_message": str(exc)}, synchronize_session=False)
+        db.commit()
+        raise
 
 
 @celery_app.task(bind=True, name='backend.tasks.upload.upload_clip_task')
@@ -30,6 +44,7 @@ def upload_clip_task(self, record_id: str, clip_id: str):
         except ValueError:
             raise ValueError(f"无效的record_id格式: {record_id}")
         
+        _check_posting(db, record_id_int)
         # 获取投稿记录
         upload_record = upload_service.get_upload_record_by_id(record_id_int)
         if not upload_record:
@@ -125,6 +140,8 @@ def upload_clip_task(self, record_id: str, clip_id: str):
             logger.error(f"切片上传失败: {clip_id}")
             upload_service.update_upload_status(record_id_int, "failed", "上传失败")
             
+    except ExternalPublishDisabled:
+        raise
     except Exception as e:
         logger.error(f"上传切片任务失败: {str(e)}")
         upload_service.update_upload_status(record_id_int, "failed", str(e))
@@ -149,6 +166,7 @@ def upload_project_task(self, record_id: str, clip_ids: list):
         except ValueError:
             raise ValueError(f"无效的record_id格式: {record_id}")
         
+        _check_posting(db, record_id_int)
         # 获取投稿记录
         upload_record = upload_service.get_upload_record_by_id(record_id_int)
         if not upload_record:
@@ -194,6 +212,8 @@ def upload_project_task(self, record_id: str, clip_ids: list):
             logger.warning(f"发现多个视频文件，当前只支持单个文件上传: {len(mp4_files)}")
             upload_service.update_upload_status(record_id_int, "failed", "暂不支持多文件上传")
             
+    except ExternalPublishDisabled:
+        raise
     except Exception as e:
         logger.error(f"上传项目任务失败: {str(e)}")
         upload_service.update_upload_status(record_id_int, "failed", str(e))

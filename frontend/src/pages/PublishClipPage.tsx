@@ -88,6 +88,8 @@ const PublishClipPage: React.FC = () => {
 
   const [clipTitle, setClipTitle] = useState('')
   const [loading, setLoading] = useState(true)
+  const [externalEnabled, setExternalEnabled] = useState(false)
+  const [localPreset, setLocalPreset] = useState<ReturnType<typeof renderPreset>>('original')
   const [configured, setConfigured] = useState(false)
   const [biliConfigured, setBiliConfigured] = useState(false)
   const [profiles, setProfiles] = useState<UploadPostProfile[]>([])
@@ -112,12 +114,22 @@ const PublishClipPage: React.FC = () => {
   const [coverBusy, setCoverBusy] = useState(false)
   const [coverHint, setCoverHint] = useState<string | null>(null)
   const coverJob = useRef(0)
+  const autoCover = useRef(false)
+  const ready = externalEnabled && (configured || biliConfigured)
+  const preset = ready ? renderPreset(selected) : localPreset
+  const coverFormat = ready ? coverPlatform(selected)
+    : (studioJobId ? cover?.platform === 'douyin' : preset === 'douyin') ? 'douyin' : 'bilibili'
 
   useEffect(() => {
     const session = ++runId.current
     let cancelled = false
     const load = async () => {
       setLoading(true)
+      setExternalEnabled(false)
+      setError(null)
+      setSelected([])
+      setCover(null)
+      autoCover.current = false
       try {
         const [project, cfg, bili] = await Promise.all([
           projectApi.getProject(projectId),
@@ -150,6 +162,8 @@ const PublishClipPage: React.FC = () => {
         }
         setClipTitle(nextTitle)
         setCoverTitle(nextTitle)
+        const allowed = cfg.external_publish_enabled === true && bili.external_publish_enabled === true
+        setExternalEnabled(allowed)
         setConfigured(cfg.configured)
         setBiliConfigured(bili.configured)
         try {
@@ -161,6 +175,7 @@ const PublishClipPage: React.FC = () => {
             if (existing.badge) setCoverBadge(existing.badge)
           }
         } catch { /* 没有封面时忽略 */ }
+        if (!allowed || cancelled || runId.current !== session) return
         let list: UploadPostProfile[] = []
         let next = ''
         if (cfg.configured) {
@@ -193,13 +208,12 @@ const PublishClipPage: React.FC = () => {
     setSelected((cur) => cur.includes(platform) ? cur.filter((p) => p !== platform) : [...cur, platform])
   }
 
-  // Covers are on by default: make one as soon as the page is ready so the user sees it instead of an empty box.
-  const autoCover = useRef(false)
+  // In local-only mode, keep manual cover creation but do not start a provider automatically.
   useEffect(() => {
-    if (loading || error || cover || coverBusy || autoCover.current) return
+    if (!externalEnabled || loading || error || cover || coverBusy || autoCover.current) return
     autoCover.current = true
     void generateCover()
-  }, [loading, error, cover, coverBusy])
+  }, [externalEnabled, loading, error, cover, coverBusy])
 
   const generateCover = async () => {
     if (!projectId || !clipId || coverBusy) return
@@ -208,7 +222,7 @@ const PublishClipPage: React.FC = () => {
     setCoverHint(null)
     try {
       const started = await coverApi.start(projectId, clipId, {
-        platform: coverPlatform(selected),
+        platform: coverFormat,
         title: (coverTitle || title).trim() || undefined,
         subtitle: coverSubtitle.trim() || undefined,
         badge: coverBadge.trim() || undefined,
@@ -246,12 +260,11 @@ const PublishClipPage: React.FC = () => {
   const connected = profile?.connected_platforms || []
   const destinations = publishDestinations(connected, biliConfigured)
   const reconnect = (profile?.reconnect_platforms || []).map(platformLabel).join(' · ')
-  const ready = configured || biliConfigured
   const busy = phase === 'running' || phase === 'waiting' || savingFile
-  const preset = renderPreset(selected)
   const longYoutube = selected.includes('youtube') && title.trim().length > 100
 
   const publish = async () => {
+    if (!ready || busy) return
     const overseas = selected.filter((item) => item !== 'bilibili')
     const sendBili = selected.includes('bilibili')
     if (!overseas.length && !sendBili) {
@@ -418,7 +431,7 @@ const PublishClipPage: React.FC = () => {
         <button className="ac-back" onClick={() => navigate(`/project/${projectId}`)}>
           <Icon.Back />{t("项目")}
         </button>
-        <h1 className="ac-title">{t("发布")}</h1>
+        <h1 className="ac-title">{!loading && !externalEnabled ? t("导出成片") : t("发布")}</h1>
         <div className="ac-meta">
           <span>{clipTitle || t("切片")}</span>
           <span className="dot" />
@@ -428,7 +441,10 @@ const PublishClipPage: React.FC = () => {
 
       <div className="ac-rows" style={{ marginTop: 28 }}>
         {loading && <div style={{ padding: '28px 0' }}><StatusDot tone="accent" label={t("还在处理中")} /></div>}
-        {!loading && !ready && !error && (
+        {!loading && !externalEnabled && !error && (
+          <p className="ac-sub" role="status">{t("服务器未开启对外发布。仍可下载 MP4，已提交到平台的排期不会自动取消。")}</p>
+        )}
+        {!loading && externalEnabled && !ready && !error && (
           <div className="ac-empty" style={{ marginTop: 8 }}>
             <b>{t("还没有配置发布账号。到设置里填一次即可。")}</b>
             <div style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -479,12 +495,21 @@ const PublishClipPage: React.FC = () => {
             <Row wide label={t("描述")} hint={t("YouTube、LinkedIn、Facebook、Pinterest 和 B 站会用到。")}>
               <textarea className="ac-input ac-textarea" style={{ minHeight: 88 }} aria-label={t("描述")} value={description} onChange={(e) => setDescription(e.target.value)} />
             </Row>
-            <Row stack label={t("封面")} hint={t("生图失败或未生成时，投稿会自动截帧，不会卡住发布。")}>
+          </>
+        )}
+        {!loading && !studioJobId && !ready && (
+          <Row label={t("画幅")}>
+            <Segmented size="sm" ariaLabel={t("画幅")} value={localPreset} onChange={setLocalPreset} disabled={busy}
+              options={[{ value: 'original', label: t("原画幅") }, { value: 'douyin', label: '9:16' }, { value: 'bilibili', label: '16:9' }]} />
+          </Row>
+        )}
+        {!loading && (ready || !externalEnabled) && (
+            <Row stack label={t("封面")} hint={ready ? t("生图失败或未生成时，投稿会自动截帧，不会卡住发布。") : undefined}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%' }}>
-                <div style={{
+                {(ready || cover?.url || coverBusy) && <div style={{
                   width: '100%',
                   maxWidth: 360,
-                  aspectRatio: coverPlatform(selected) === 'douyin' ? '9 / 16' : '16 / 9',
+                  aspectRatio: coverFormat === 'douyin' ? '9 / 16' : '16 / 9',
                   background: 'var(--ac-thumb)',
                   borderRadius: 12,
                   overflow: 'hidden',
@@ -497,7 +522,7 @@ const PublishClipPage: React.FC = () => {
                       {coverBusy ? t("正在生成封面") : t("还没有封面")}
                     </div>
                   )}
-                </div>
+                </div>}
                 <input className="ac-input" aria-label={t("封面标题")} placeholder={t("封面标题")} value={coverTitle} onChange={(e) => setCoverTitle(e.target.value)} />
                 <input className="ac-input" aria-label={t("封面副标题")} placeholder={t("封面副标题")} value={coverSubtitle} onChange={(e) => setCoverSubtitle(e.target.value)} />
                 <input className="ac-input" aria-label={t("封面角标")} placeholder={t("封面角标")} value={coverBadge} onChange={(e) => setCoverBadge(e.target.value)} />
@@ -513,7 +538,6 @@ const PublishClipPage: React.FC = () => {
                 )}
               </div>
             </Row>
-          </>
         )}
         {!loading && !studioJobId && (
           <>
@@ -529,7 +553,7 @@ const PublishClipPage: React.FC = () => {
         )}
       </div>
 
-      {!loading && (
+      {!loading && ready && (
         <p className="ac-sub" style={{ marginTop: 16 }}>
           {studioJobId ? t('发布已导出的 V{{revision}} 成片，保留画幅、文字和声音。需要修改时，请返回编辑器另行导出。', { revision: studioRevision ?? '—' }) : t("成片跟着账号走：有竖屏账号就渲成 9:16，只发 B 站时按横屏，只有横屏海外账号时按原画。")}
         </p>
@@ -560,7 +584,7 @@ const PublishClipPage: React.FC = () => {
 
       {!loading && (
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 28 }}>
-          <Btn loading={savingFile} disabled={phase === 'running' || phase === 'waiting'} onClick={() => void downloadFile()}>{t("下载成片")}</Btn>
+          <Btn variant={ready ? 'default' : 'cta'} loading={savingFile} disabled={phase === 'running' || phase === 'waiting'} onClick={() => void downloadFile()}>{t("下载成片")}</Btn>
           {ready && phase !== 'done' && phase !== 'partial' && phase !== 'scheduled' && (
             <Btn variant="cta" loading={phase === 'running' || phase === 'waiting'} disabled={!selected.length || savingFile} onClick={() => void publish()}>
               {when === 'later' ? t("排期发布") : t("开始发布")}

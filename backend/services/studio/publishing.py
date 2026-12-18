@@ -3,7 +3,7 @@ from backend.core.failure_codes import UserFacingError
 import re
 import math
 from backend.pipeline.quality import to_srt_time
-from backend.services.studio import store
+from backend.services.studio import review_batch, store
 
 PREFIX = 'studio-'
 
@@ -18,16 +18,33 @@ def output_variant_meta(project_id: str, variant_id: str):
             'post': variant.get('post') or {}}
 
 
-def export_meta(project_id: str, source_id: str):
+def validate_export_delivery(project_id: str, source_id: str):
+    """Check the immutable source again, including for already cached derivatives."""
     job_id = source_id.removeprefix(PREFIX)
     if not source_id.startswith(PREFIX) or not re.fullmatch(r'[a-f0-9]{32}', job_id):
         raise FileNotFoundError('无效的成片引用')
-    job = next((j for j in store.read(project_id)['jobs'] if j['job_id'] == job_id), None)
+    data = store.read(project_id)
+    job = next((j for j in data['jobs'] if j['job_id'] == job_id), None)
+    if job and not review_batch.delivery_allowed(data, job):
+        raise FileNotFoundError('这条候选未采纳或已撤回，不能使用该成片')
     if not job or job.get('status') != 'completed':
         raise FileNotFoundError('成片尚未完成或不存在，请先导出')
+    from backend.services.studio.subtitle_revision import OUTDATED, is_job_outdated
+    try:
+        outdated = is_job_outdated(project_id, job)
+    except store.ConflictError:
+        raise FileNotFoundError(OUTDATED) from None
+    if outdated:
+        raise FileNotFoundError(OUTDATED)
     path = store.directory(project_id) / 'output' / 'studio' / f'{job_id}.mp4'
     if not path.is_file() or not path.stat().st_size:
         raise FileNotFoundError('成片文件已移除，请重新导出')
+    return job, path
+
+
+def export_meta(project_id: str, source_id: str):
+    job, path = validate_export_delivery(project_id, source_id)
+    job_id = job['job_id']
     from backend.services.publish_export import _probe
     info = _probe(path)
     duration = float(info.get('duration') or 0)

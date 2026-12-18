@@ -12,7 +12,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from studio.models import StudioArtifact, StudioCandidate, StudioProject, StudioPublication
+from studio.models import StudioArtifact, StudioProject, StudioPublication
+from studio.review_service import current_decisions
 
 
 class PublishBlocked(RuntimeError):
@@ -54,22 +55,22 @@ def plan_pump(
     with sf() as s:
         if s.get(StudioProject, project_id) is None:
             raise PublishBlocked(f"项目不存在: {project_id}")
-        adopted = s.execute(
-            select(StudioCandidate).where(
-                StudioCandidate.project_id == project_id,
-                StudioCandidate.layer == "clips1",
-                StudioCandidate.adopted.is_(True),
-            )
-        ).scalars().all()
+        adopted = [c for c, _ in current_decisions(s, project_id, approved_only=True)]
         aids = [c.id for c in adopted]
         mp4s = s.execute(
             select(StudioArtifact).where(
                 StudioArtifact.project_id == project_id,
                 StudioArtifact.kind == "mp4",
                 StudioArtifact.candidate_id.in_(aids) if aids else False,
-            )
+            ).order_by(StudioArtifact.created_at.desc(), StudioArtifact.id.desc())
         ).scalars().all() if aids else []
-        items = [(a.id, a.candidate_id, a.platform or "douyin", a.content_id) for a in mp4s]
+        latest = {}
+        for a in mp4s:
+            meta = a.meta or {}
+            if meta.get("mock") or (meta.get("delivery") or {}).get("mode") == "demo":
+                continue
+            latest.setdefault((a.candidate_id, a.platform or "douyin"), a)
+        items = [(a.id, cid, platform, a.content_id) for (cid, platform), a in latest.items()]
         times = schedule_times(len(items), interval_s=interval_s, jitter_s=jitter_s, start=start, seed=seed)
         scheduled = []
         for (aid, cid, platform, content_id), t in zip(items, times):

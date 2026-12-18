@@ -5,17 +5,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+from scripts.check_readmes import FILES, UPSTREAM_README_DIR
+
 SURFACES = (
     'skills/autoclip/SKILL.md',
     'docs/CLI_AND_MCP.md',
-    'README.md',
-    'README-EN.md',
-    'README-JA.md',
-    'README-KO.md',
-    'README-ES.md',
-    'README-PT.md',
-    'README-RU.md',
-    'README-FR.md',
+    *(str(UPSTREAM_README_DIR / name) for name in FILES),
 )
 RELEASE_URL = re.compile(r'releases/(?:tag|download)/v\d+\.\d+\.\d+')
 WHEEL_PIN = re.compile(r'autoclip-\d+\.\d+\.\d+-')
@@ -48,11 +43,11 @@ def test_agent_docs_do_not_hardcode_a_product_version():
         assert WHEEL_PIN.search(text) is None, relative
         assert OLD_WHEEL not in text, relative
         assert STATED_VERSION.search(text) is None, relative
-        if relative.startswith('README'):
+        if Path(relative).name in FILES:
             assert WHEEL_GLOB in text, relative
     skill = (ROOT / 'skills/autoclip/SKILL.md').read_text(encoding='utf-8')
     guide = (ROOT / 'docs/CLI_AND_MCP.md').read_text(encoding='utf-8')
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    readme = (ROOT / UPSTREAM_README_DIR / 'README.md').read_text(encoding='utf-8')
     assert 'get_version' in skill and 'autoclip --version' in skill
     assert 'get_version' in guide and 'autoclip --version' in guide
     assert 'autoclip --version' in readme and 'releases/latest' in readme

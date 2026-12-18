@@ -51,6 +51,11 @@ class AutoPipelineService:
                 project = db.query(Project).filter(Project.id == project_id).first()
                 if not project:
                     raise ValueError(f"项目 {project_id} 不存在")
+
+                # A pending manual draft waits for a person, not ASR or AI.
+                # Legacy bulk-start also comes through this branch.
+                if (project.processing_config or {}).get("manual_clip"):
+                    return {"status": "skipped", "message": "手剪项目不进入自动处理"}
                 
                 # 检查项目状态
                 if project.status != ProjectStatus.PENDING:

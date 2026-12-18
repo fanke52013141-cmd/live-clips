@@ -269,6 +269,61 @@ test('confirm keeps the paste trigger that opened the gate', async () => {
   }
 })
 
+for (const { name, length, platform, choice, end, url } of [
+  { name: 'local first 30 minutes', length: 3600, choice: '只处理前 30 分钟', end: '1800' },
+  { name: 'local full video', length: 3600, choice: '处理全片', end: null },
+  { name: 'YouTube landscape and then window', length: 3600, platform: 'YouTube 视频', choice: '只处理前 30 分钟', end: '1800' },
+  { name: 'known YouTube link with landscape', length: 600, platform: 'YouTube 视频', end: null, url: true },
+]) {
+  test(`先看 AI 方案 preserves review mode, ${name}`, async () => {
+    const React = require('react')
+    const { act } = React
+    const { Window } = await import('happy-dom')
+    const window = new Window({ url: 'http://localhost/' })
+    const restore = installDom(window)
+    const calls = []
+    stubVideoDuration(window, length)
+    try {
+      const view = await mountImport(window, React, React.createElement, calls, { firstWindow: true })
+      try {
+        await flush(act)
+        if (platform) await act(async () => buttonIncluding(view.host, platform).click())
+        if (url) {
+          const field = view.host.querySelector('textarea')
+          setValue(window, field, 'https://youtube.com/watch?v=abcdefghijk')
+          await act(async () => field.dispatchEvent(new window.Event('input', { bubbles: true })))
+        } else {
+          await act(async () => buttonText(view.host, '文件导入').click())
+          await chooseFile(window, act, view)
+        }
+        await act(async () => buttonText(view.host, '先看 AI 方案').click())
+        await flush(act)
+        assert.equal(calls.length, 0)
+        if (platform) {
+          const horizontal = view.host.querySelector('[role="dialog"][aria-label="YouTube 横屏"]')
+          assert.ok(horizontal)
+          await act(async () => buttonText(horizontal, '确认并开始').click())
+          await flush(act)
+        }
+        if (choice) {
+          assert.equal(calls.length, 0, 'a separate time-range confirmation must still happen')
+          const dialog = view.host.querySelector('[role="dialog"][aria-label="首次素材建议"]')
+          assert.ok(dialog)
+          await act(async () => buttonText(dialog, choice).click())
+          await flush(act)
+        }
+        assert.equal(calls.length, 1)
+        assert.equal(calls[0].get('auto_start'), 'false')
+        assert.equal(calls[0].get('review_before_render'), 'true')
+        assert.equal(calls[0].get('source_window_end'), end)
+        assert.deepEqual(view.navigations, ['/import/p'])
+      } finally { await view.unmount() }
+    } finally {
+      try { window.happyDOM.abort?.(); window.close() } finally { restore() }
+    }
+  })
+}
+
 function installDom(window) {
   const saved = ['window', 'document', 'navigator', 'HTMLElement', 'FormData', 'File', 'URL'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
   Object.defineProperty(globalThis, 'window', { value: window, writable: true, configurable: true })
@@ -341,11 +396,12 @@ async function mountImport(window, React, h, calls, options = {}) {
   const studioDir = path.resolve(__dirname, '../src/features/studio')
   const ready = { analysis_mode: 'auto', ready: true, checks: { analysis: { ok: true, code: 'ok', repair: 'none' }, transcription: { ok: true, code: 'ok', repair: 'none' }, visual: { ok: true, code: 'ok', repair: 'none' }, ffmpeg: { ok: true, code: 'ok', repair: 'none' } } }
   const started = []
+  const navigations = []
   const mocks = {
     'react-i18next': { useTranslation() {} },
     '../../i18n': { t: value => value, getLocale: () => 'zh-CN' },
     antd: { Select: () => null },
-    'react-router-dom': { useNavigate: () => () => {} },
+    'react-router-dom': { useNavigate: () => to => navigations.push(to) },
     '../../ui': {
       Btn: ({ children, onClick, variant }) => h('button', { type: 'button', onClick, 'data-variant': variant || '' }, children),
       Segmented: ({ onChange, options }) => h('div', null, (options || []).map(option => h('button', { type: 'button', key: option.value, onClick: () => onChange(option.value) }, option.label))),
@@ -367,13 +423,13 @@ async function mountImport(window, React, h, calls, options = {}) {
     '../../analytics/workflow': { telemetryId: () => 't-long' },
     '../../analytics/flags': { useFlag: () => false, flagEnabled: () => false, flagValue: key => options.flagValue?.(key) ?? 'button', flagAssigned: () => false, featureSnapshot: () => ({}) },
     '../../analytics/experience': { trackExperience() {} },
-    './UrlPreview': { default: () => null, shouldSuggestFirstWindow: () => false },
+    './UrlPreview': { default: () => null, shouldSuggestFirstWindow: (_hasHistory, duration) => !!options.firstWindow && duration > 1800 },
     './ImportSetupCard': { default: () => null },
     './TemplatePicker': { default: () => null, templateImportFields: () => ({}) },
     './StyleProbeLine': { default: () => null },
     './ReadinessLine': { default: 'readiness-line' },
     './editingStyleSession': { readStyle: () => ({ key: '', result: null }) },
-    './types': { defaultImportOptions: { goal: 'auto', language: 'source', aspect: null, duration: null, instruction: '' } },
+    './types': { FIRST_WINDOW_END_SEC: 1800, defaultImportOptions: { goal: 'auto', language: 'source', aspect: null, duration: null, instruction: '' } },
     './ImportPreferences': { default: () => null },
     '../../services/api': { speechApi: { installRuntime: async () => ({}), downloadModel: async () => ({}), getRuntimeStatus: async () => ({ status: 'installed' }), getModels: async () => [] } },
     './TranscriptionGatePrompt': { default: () => null },
@@ -412,5 +468,5 @@ async function mountImport(window, React, h, calls, options = {}) {
   document.body.appendChild(host)
   const root = createRoot(host)
   await React.act(async () => { root.render(h(CreativeImport, { onImported: async () => {} })) })
-  return { host, started, unmount: async () => { await React.act(async () => { root.unmount() }); host.remove() } }
+  return { host, started, navigations, unmount: async () => { await React.act(async () => { root.unmount() }); host.remove() } }
 }
