@@ -15,14 +15,17 @@
         → 钩子工坊 → 渲染成片 → 合规检查 → 发布包 / 剪映草稿 → 数据回流
 ```
 
-## 快速开始（本机开发，无需 GPU / 无需 Key）
+## 快速开始（本机演示，无需 GPU、Redis 或模型 Key）
 
 ```powershell
-# 后端（数据落 .data-dev/studio.db，零 Redis 零 Key，mock 引擎兜底）
-.\.venv\Scripts\python.exe -m uvicorn studio.api.app:dev_app --port 26761
+# 后端（Python 3.11/3.12；另装 FFmpeg/FFprobe 并加入 PATH）
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-studio.txt
+$env:SLICE_STUDIO_MODE = "demo"
+.\.venv\Scripts\python.exe -m uvicorn studio.api.app:dev_app --factory --port 26761
 
 # 前端（另开终端）
-cd frontend; npm run dev
+cd frontend; npm ci; npm run dev
 ```
 
 浏览器入口：
@@ -35,10 +38,12 @@ cd frontend; npm run dev
 
 | 档案 | 环境 | ASR | 生成钩子 | 渲染 |
 |---|---|---|---|---|
-| `cpu-cloud` | 无 GPU 本机 | 云百炼 / 本地 Paraformer | 云 API | x264 |
-| `gpu-local` | RTX 5080 | 本地 faster-whisper/Paraformer | 本地 Wan（待实测） | NVENC |
+| `cpu-cloud` | 无 GPU 本机 | 本地 Whisper / Paraformer（百炼暂未启用） | 云 API | x264 |
+| `gpu-local` | RTX 5080 | 本地 Whisper / Paraformer | 本地 Wan（待实测） | 优先 NVENC，失败回退 x264 |
 
-引擎注册表按档案探测降级，降级显式记录；mock 引擎永远兜底，无 Key/无 GPU/断网可跑全链路。
+默认是正式模式，缺少可用的真实 ASR 或选段模型会明确报错，不退回演示内容。只有显式启用 `SLICE_STUDIO_MODE=demo`，才允许使用模拟转写和选段；相应导出只可作草稿。旧产物也不能仅凭没有 mock 标记就当作通过审核。正式运行需安装本地 ASR 权重，并设置 `SLICE_STUDIO_OLLAMA_MODEL` 为已安装的本地 GGUF 模型名。Ollama 固定使用 `127.0.0.1:11434`，不会自动下载模型或调用远程模型。百炼响应的真实时间戳尚未验收，设置 Key 也不会发出请求。
+
+SliceStudio 与 AutoClip 仍使用独立项目库。可从 AutoClip 导航到 SliceStudio，再选已有项目或导入本地文件；不会把上游项目 ID 当作 SliceStudio ID。进入项目后，在审核、逐字稿、渲染、合规间跳转会保留该项目。
 
 ## 自研代码结构（studio/）
 
@@ -57,8 +62,8 @@ studio/
 
 ## 当前状态
 
-- **P0→P4 核心代码层完成**，自研测试 **258 全绿**（`pytest tests/studio`）
-- **M2 整链装配验收通过**：真实服务全链 12 步（入库→管线→采纳→渲染→合规→留证→发布包），见 [docs/07-端到端验收报告.md](docs/07-端到端验收报告.md)
+- 自研工作台源码回归入口：`python -m pytest tests/studio`；结果以当前提交的实跑报告为准。
+- 历史 M2 装配曾用本地服务、模拟模型和合成媒体走入库、采纳、渲染与导出，见 [验收记录](docs/07-端到端验收报告.md)；不是正式发布或真实供应商效果证明。
 - 真实直播效果验收待真实样本（当前验收用 mock + 合成素材，只证明装配正确）
 
 ## 安全边界（重要）

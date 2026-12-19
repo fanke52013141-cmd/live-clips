@@ -1,7 +1,7 @@
 """OP-3.2 字幕预取：灰度开关、预取线程成功/失败/竞态、等待消费与回退。
 
 对应《docs/11-优化包实施方案》OP-3.2。生产侧消费点是
-`process_project_sync` 的 R3 断点（raw/input.srt 存在即跳过转写），
+`process_project_sync` 的 字幕复用检查点（raw/input.srt 存在即跳过转写），
 本文件覆盖预取模块自身的行为与等待语义。
 """
 

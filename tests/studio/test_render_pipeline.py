@@ -20,7 +20,7 @@ from studio.models import (
     StudioTask,
 )
 from studio.pipeline.orchestrator import Pipeline
-from studio.review_service import adopt_candidate
+from studio.review_service import adopt_candidate, reject_candidate
 from studio.settings import load_settings
 
 PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
@@ -93,13 +93,16 @@ def test_render_adopted_only_and_artifacts(env):
     pipe, result = _analyze(env)
     c0 = result.candidate_ids[0]
     c1 = adopt_candidate(sf, c0, user="tester")
-    # 另造一条未采纳 clips1：不得被渲染
+    # 另一候选被否决，不应误作同一候选的后继审核版本。
     with sf() as s:
-        s.add(StudioCandidate(
-            project_id=pid, layer="clips1", parent_id=c0,
-            start_ms=0, end_ms=16000, adopted=False, created_by="user:tester",
-        ))
+        other = StudioCandidate(
+            project_id=pid, layer="clips0", start_ms=20000, end_ms=36000, created_by="ai",
+        )
+        s.add(other)
+        s.flush()
+        other_id = other.id
         s.commit()
+    reject_candidate(sf, other_id, user="tester", reason="另一条不合适")
 
     render_pipe = Pipeline(settings, ctx, sf, registry=_mock_render_registry(settings, ctx))
     events = []

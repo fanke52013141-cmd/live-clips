@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from studio.review_service import current_review_condition
 from studio.models import StudioArtifact, StudioCandidate, StudioProject, StudioPublication
 
 
@@ -58,7 +59,7 @@ def plan_pump(
             select(StudioCandidate).where(
                 StudioCandidate.project_id == project_id,
                 StudioCandidate.layer == "clips1",
-                StudioCandidate.adopted.is_(True),
+                StudioCandidate.adopted.is_(True), current_review_condition(),
             )
         ).scalars().all()
         aids = [c.id for c in adopted]

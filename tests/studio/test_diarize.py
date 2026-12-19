@@ -4,6 +4,8 @@
 """
 from dataclasses import replace
 from pathlib import Path
+import sys
+from types import ModuleType
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -34,8 +36,16 @@ class FakeModel:
         return [self.segments]
 
 
-def test_available_model_not_downloaded():
+def test_available_dependency_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "funasr", None)
     ok, reason = CamppDiarizer().available(CTX)
+    assert not ok and "funasr 未安装" in reason
+
+
+def test_available_model_not_downloaded(tmp_path, monkeypatch):
+    # Exercise missing weights independent of whether the optional SDK is installed.
+    monkeypatch.setitem(sys.modules, "funasr", ModuleType("funasr"))
+    ok, reason = CamppDiarizer(cache_dir=tmp_path).available(CTX)
     assert not ok and "模型未下载" in reason
 
 

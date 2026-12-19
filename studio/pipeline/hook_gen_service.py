@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from studio.engines.base import EngineContext
 from studio.engines.gen_providers import GenProvider, default_gen_providers
+from studio.review_service import current_review_condition
 from studio.models import StudioArtifact, StudioCandidate, StudioProject
 from studio.settings import Settings
 
@@ -41,7 +42,7 @@ def _select_candidates(
         q = select(StudioCandidate).where(
             StudioCandidate.project_id == project_id,
             StudioCandidate.layer == "clips1",
-            StudioCandidate.adopted.is_(True),
+            StudioCandidate.adopted.is_(True), current_review_condition(),
         ).order_by(StudioCandidate.rank_score.desc())
         rows = s.execute(q).scalars().all()
         top_n = L4_TOP_N if level == 4 else L3_TOP_N

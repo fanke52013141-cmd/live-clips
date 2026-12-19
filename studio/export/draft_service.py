@@ -19,7 +19,6 @@ from studio.models import (
     StudioArtifact,
     StudioCandidate,
     StudioProject,
-    StudioTranscript,
 )
 from studio.pipeline.editlist import Segment, remap_ms
 
@@ -49,11 +48,13 @@ def export_draft(
         project = s.get(StudioProject, project_id)
         if project is None:
             raise DraftError(f"项目不存在: {project_id}")
+        from studio.review_service import current_review_condition
+
         adopted = s.execute(
             select(StudioCandidate).where(
                 StudioCandidate.project_id == project_id,
                 StudioCandidate.layer == "clips1",
-                StudioCandidate.adopted.is_(True),
+                StudioCandidate.adopted.is_(True), current_review_condition(),
             )
         ).scalars().all()
         if not adopted:
@@ -68,12 +69,9 @@ def export_draft(
                 )
             ).scalars().all()
         }
-        tr = s.execute(
-            select(StudioTranscript)
-            .where(StudioTranscript.material_id == project.material_id)
-            .order_by(StudioTranscript.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        from studio.engines.cache import project_transcript
+
+        tr = project_transcript(s, project)
         sentences = tr.sentences if tr else []
 
     width, height = (1080, 1920) if portrait else (1920, 1080)

@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,7 @@ class Settings:
     max_concurrency: int = 1
     review_loop: bool = True  # P1-2 复审环 judge→repair→rejudge，默认开
     diarize_enabled: bool = False  # P1-7 说话人分离，可选开关默认关
+    mode: str = "production"  # 只有显式 demo 才允许 mock 兜底
 
 
 def load_settings(
@@ -54,12 +56,16 @@ def load_settings(
         raise ValueError(f"档案缺少阶段引擎链: {missing}")
     chains = EngineChains(**{s: tuple(chains_raw[s]) for s in STAGES})
     opts = raw.get("options", {})
+    mode = os.environ.get("SLICE_STUDIO_MODE", "production").strip().lower()
+    if mode not in {"production", "demo"}:
+        raise ValueError("SLICE_STUDIO_MODE 必须为 production 或 demo")
     base = Path(data_dir) if data_dir else Path(raw.get("data_dir", "./.data-dev"))
     return Settings(
         profile=name,
         data_dir=base,
         models_dir=Path(models_dir) if models_dir else base / "models",
         chains=chains,
+        mode=mode,
         allow_paid_generation=bool(opts.get("allow_paid_generation", False)),
         max_concurrency=int(opts.get("max_concurrency", 1)),
         review_loop=bool(opts.get("review_loop", True)),

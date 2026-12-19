@@ -1,0 +1,10 @@
+# SliceStudio's standalone FastAPI/SQLite workbench; no AutoClip Redis/Celery.
+# Shared runtime pins follow requirements.txt.
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+sqlalchemy==2.0.52
+alembic==1.19.2
+pydantic==2.13.5
+numpy==2.2.6
+PyYAML==6.0.5
+jsonschema==4.26.0

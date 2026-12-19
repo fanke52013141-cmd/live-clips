@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Callable
 
 from studio.engines.base import (
@@ -37,6 +36,8 @@ class BailianASR:
         key = ctx.env.get("DASHSCOPE_API_KEY") or os.environ.get("DASHSCOPE_API_KEY")
         if not key:
             return False, "缺少 DASHSCOPE_API_KEY"
+        if self._call_fn is None:
+            return False, "百炼句级时间戳适配尚未验证，已禁用云请求；请使用本地 ASR"
         return True, ""
 
     def transcribe(
@@ -47,28 +48,10 @@ class BailianASR:
         language: str,
         progress: ProgressFn,
     ) -> TranscriptResult:
-        key = os.environ.get("DASHSCOPE_API_KEY", "")
-        progress(ProgressEvent("transcribing", 0, 1, "段", message="云端 ASR 请求中"))
-        if self._call_fn is not None:
-            resp = self._call_fn(audio_path, self.model, key)
-        else:
-            import dashscope
-            from dashscope import MultiModalConversation
-
-            dashscope.api_key = key
-            resp_raw = MultiModalConversation.call(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [{"audio": Path(audio_path).as_uri()}],
-                    }
-                ],
-            )
-            resp = resp_raw  # 真实解析待 Key 实测后补全【未核实】
-            raise NotImplementedError(
-                "百炼真实 API 解析待实测（需 DASHSCOPE_API_KEY）；当前仅支持注入 call_fn"
-            )
+        if self._call_fn is None:
+            raise RuntimeError("百炼句级时间戳适配尚未验证，未发送请求")
+        progress(ProgressEvent("transcribing", 0, 1, "段", message="ASR 转写中"))
+        resp = self._call_fn(audio_path, self.model, os.environ.get("DASHSCOPE_API_KEY", ""))
         sentences_raw = resp.get("sentences") if isinstance(resp, dict) else None
         if not sentences_raw:
             raise ValueError("云端引擎未返回句级时间戳，请改用本地引擎（不伪造时间戳）")

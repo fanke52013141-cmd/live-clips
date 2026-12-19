@@ -481,7 +481,7 @@ def download(project_id, url, browser, import_options=None):
     if browser:
         options['cookiesfrombrowser'] = (browser,)
     # OP-3.2 字幕预取：灰度开启时，视频下载期间后台同步用音频小流转字幕，
-    # 完成即被 R3 断点免费消费；失败/关闭时完全走原路径（services/subtitle_prefetch.py）。
+    # 完成即被 字幕复用检查点免费消费；失败/关闭时完全走原路径（services/subtitle_prefetch.py）。
     try:
         from backend.services import subtitle_prefetch
         subtitle_prefetch.maybe_start(project_id, folder, url, browser)

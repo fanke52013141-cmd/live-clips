@@ -112,7 +112,8 @@ def env(tmp_path):
             word_level=False,
         ))
         c0 = StudioCandidate(project_id=p.id, layer="clips0", start_ms=0, end_ms=12000,
-                             quote="q", created_by="ai")
+                             quote="q", created_by="ai", scores={"engine_provenance": {
+                                 "mode": "production", "asr": "paraformer_cpu", "llm": "ollama_local"}})
         s.add(c0)
         s.flush()
         c1 = StudioCandidate(
@@ -182,6 +183,13 @@ def test_evidence_package(env):
 
 def test_pack_douyin_and_bilibili_warning(env):
     sf, pid, cid, _, _, tmp = env
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("actual video aspect measurement needs FFmpeg")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=black:s=90x160:d=0.12", "-c:v", "mpeg4", str(tmp / "out.mp4")],
+                   check=True)
     r = build_pack(sf, pid, ["douyin", "bilibili"], tmp / "pack")
     assert Path(r["zip_path"]).is_file() and r["zip_bytes"] > 0
     # 竖屏成片 → 抖音匹配，B站画幅警告（不静默拉伸）
@@ -189,16 +197,16 @@ def test_pack_douyin_and_bilibili_warning(env):
     assert not any(w.startswith("douyin/") and "不匹配" in w for w in r["warnings"])
     # 文案超限截断+原文保留
     assert any("截断" in w for w in r["warnings"])
-    sub = tmp / "pack" / "douyin" / cid
-    assert (sub / "video.mp4").is_file() and (sub / "cover.jpg").is_file()
-    assert (sub / "caption_full.txt").is_file()
-    meta = json.loads((sub / "meta.json").read_text(encoding="utf-8"))
-    assert meta["caption_overflow"] is True and meta["aspect_ok"] is True
-    sa = json.loads((tmp / "pack" / "douyin" / "safe_area.json").read_text(encoding="utf-8"))
-    assert "经验值" in sa["note"]
     with zipfile.ZipFile(r["zip_path"]) as zf:
-        names = zf.namelist()
-        assert any("safe_area.json" in n for n in names)
+        sub = f"douyin/{cid}/"
+        assert zf.testzip() is None
+        assert zf.read(sub + "video.mp4") and zf.read(sub + "cover.jpg")
+        assert zf.read(sub + "caption_full.txt")
+        meta = json.loads(zf.read(sub + "meta.json"))
+        assert meta["caption_overflow"] is True and meta["aspect_ok"] is True
+        assert meta["aspect_actual"] == "9:16"
+        assert "经验值" in json.loads(zf.read("douyin/safe_area.json"))["note"]
+        assert "manifest.json" in zf.namelist()
     with sf() as s:
         assert s.execute(select(StudioArtifact).where(StudioArtifact.kind == "publish_pack")).scalars().one()
 
@@ -216,3 +224,180 @@ def test_pack_no_adopted(env):
         s.commit()
     with pytest.raises(PackError, match="采纳"):
         build_pack(sf, pid, ["douyin"], tmp / "pack")
+
+def test_zip_manifest_revoke_second_export_exact_legacy_rows(env):
+    import hashlib
+    from studio.review_service import reject_candidate
+    sf, pid, a, _, _, tmp = env
+    with sf() as s:
+        src = StudioCandidate(project_id=pid, layer="clips0", start_ms=0, end_ms=1000,
+                              created_by="ai")
+        s.add(src)
+        s.flush()
+        # Reproduce old data as written before the fix.
+        for n in range(2):
+            row = StudioCandidate(project_id=pid, parent_id=src.id, layer="clips1",
+                                  start_ms=0, end_ms=1000, adopted=True, created_by="user:x")
+            s.add(row)
+            s.flush()
+            s.add(StudioArtifact(project_id=pid, candidate_id=row.id, kind="mp4",
+                                 file_path=str(tmp / "out.mp4"), meta={}))
+        s.commit()
+        b, src_id = row.id, src.id
+    first = build_pack(sf, pid, ["douyin"], tmp / "packs")
+    first_bytes = Path(first["zip_path"]).read_bytes()
+    reject_candidate(sf, src_id, user="u", reason="撤回")
+    second = build_pack(sf, pid, ["douyin"], tmp / "packs")
+    assert first["export_id"] != second["export_id"] and first["clips"] == 2 and second["clips"] == 1
+    assert Path(first["zip_path"]).read_bytes() == first_bytes
+    for r, expected in [(first, {a, b}), (second, {a})]:
+        with zipfile.ZipFile(r["zip_path"]) as zf:
+            assert zf.testzip() is None and len(zf.namelist()) == len(set(zf.namelist()))
+            m = json.loads(zf.read("manifest.json"))
+            assert {f"douyin/{x}/video.mp4" for x in expected} == {
+                p for p in zf.namelist() if p.endswith("/video.mp4")}
+            assert set(m["review_revision_ids"]) == expected
+            assert set(zf.namelist()) == set(m["members_sha256"]) | {"manifest.json"}
+            for name, digest in m["members_sha256"].items():
+                assert hashlib.sha256(zf.read(name)).hexdigest() == digest
+    with sf() as s:
+        assert (s.get(StudioArtifact, first["artifact_id"]).file_path !=
+                s.get(StudioArtifact, second["artifact_id"]).file_path)
+
+
+def test_cannot_use_previous_render_after_edit_or_file_loss(env):
+    from studio.review_service import update_clips1
+    sf, pid, a, _, _, tmp = env
+    (tmp / "out.mp4").unlink()
+    with pytest.raises(PackError, match="缺失"):
+        build_pack(sf, pid, ["douyin"], tmp / "packs")
+    (tmp / "out.mp4").write_bytes(b"old")
+    update_clips1(sf, a, user="u", start_ms=1000)
+    with pytest.raises(PackError, match="先渲染"):
+        build_pack(sf, pid, ["douyin"], tmp / "packs")
+    with sf() as s:
+        assert not s.scalars(select(StudioArtifact).where(StudioArtifact.kind=="publish_pack")).all()
+
+
+def test_withdraw_during_pack_leaves_no_artifact_or_file(env, monkeypatch):
+    import studio.export.pack as pack
+    from studio.review_service import update_clips1
+    sf, pid, a, _, _, tmp = env
+    def revoke(_):
+        update_clips1(sf, a, user="u", adopted=False)
+        return None
+    monkeypatch.setattr(pack, "_probe", revoke)
+    with pytest.raises(PackError, match="审核决定已更改"):
+        build_pack(sf, pid, ["douyin"], tmp / "packs")
+    assert list((tmp / "packs").iterdir()) == []
+    with sf() as s:
+        assert not s.scalars(select(StudioArtifact).where(StudioArtifact.kind=="publish_pack")).all()
+
+
+def test_aspect_rotation_and_pixel_aspect():
+    from fractions import Fraction
+    from studio.export.pack import _display_aspect
+    assert _display_aspect({"width": 720, "height": 576, "sample_aspect_ratio":"16:15"}) == Fraction(4,3)
+    assert _display_aspect({"width":1920, "height":1080, "side_data_list":[{"rotation": -90}]}) == Fraction(9,16)
+    assert _display_aspect({"width":1920, "height":1080, "tags":{"rotate":"41"}}) is None
+
+
+def test_real_xhs_aspect_original_title_variant_and_draft_reasons(env):
+    import shutil
+    import subprocess
+    sf, pid, cid, _, _, tmp = env
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("actual media geometry requires FFmpeg")
+    def gen(path, size):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=blue:s={size}:d=0.12", "-c:v", "mpeg4", str(path)], check=True)
+    gen(tmp / "out.mp4", "640x360")
+    with sf.begin() as s:
+        c = s.get(StudioCandidate, cid)
+        c.title = "原" * 30
+        s.get(StudioCandidate, c.parent_id).scores = {"engine_provenance": {"mode": "demo"}}
+    r = build_pack(sf, pid, ["xhs"], tmp / "out")
+    with zipfile.ZipFile(r["zip_path"]) as z:
+        meta = json.loads(z.read(f"xhs/{cid}/meta.json"))
+        assert (meta["aspect_actual"], meta["aspect_expected"], meta["aspect_ok"]) == ("16:9","3:4",False)
+        assert z.read(f"xhs/{cid}/title_full.txt").decode() == "原" * 30
+        assert len(z.read(f"xhs/{cid}/title.txt").decode()) == 20
+        assert z.read(f"xhs/{cid}/caption_full.txt").decode() == "长文案" * 400
+    assert r["status"] == "draft_only" and not r["ready_to_publish"]
+    assert "演示" in str(r["blocking_reasons"]) and "授权" in str(r["blocking_reasons"])
+    gen(tmp / "xhs.mp4", "120x160")
+    with sf.begin() as s:
+        s.add(StudioArtifact(project_id=pid, candidate_id=cid, kind="mp4", platform="xhs",
+                             file_path=str(tmp / "xhs.mp4"), meta={}))
+        c = s.get(StudioCandidate, cid)
+        s.get(StudioCandidate,c.parent_id).scores = {"engine_provenance": {
+            "mode": "production", "asr": "paraformer_cpu", "llm": "ollama_local"}}
+        mat = s.get(StudioMaterial,s.get(StudioProject,pid).material_id)
+        s.get(StudioLicense,mat.license_id).scope = {"platforms":["xhs"]}
+    r = build_pack(sf,pid,["xhs"],tmp/"out")
+    assert r["clips"] == 1 and r["ready_to_publish"] and r["status"] == "ready"
+    with zipfile.ZipFile(r["zip_path"]) as z:
+        assert z.read(f"xhs/{cid}/video.mp4") == (tmp / "xhs.mp4").read_bytes()
+        assert json.loads(z.read(f"xhs/{cid}/meta.json"))["aspect_actual"] == "3:4"
+
+
+def test_review_gate_after_reopen_and_rerender(env):
+    from fastapi.testclient import TestClient
+    from studio.api.app import create_app
+    from studio.engines.base import EngineContext
+    from studio.settings import load_settings
+    sf, pid, cid, mid, lid, tmp = env
+    settings = load_settings(Path(__file__).resolve().parents[2] / "profiles", "cpu-cloud",
+                             data_dir=tmp)
+    ctx = EngineContext(profile=settings.profile, data_dir=tmp, models_dir=tmp, gpu_available=False)
+    # Reopening in a different runtime mode must not rewrite the historical provenance.
+    def reopen():
+        return TestClient(create_app(settings, ctx, sf))
+
+    with sf.begin() as s:
+        c = s.get(StudioCandidate, cid)
+        c.rank_score = 96
+        parent = c.parent_id
+        s.get(StudioCandidate, parent).scores = {"engine_provenance": {
+            "mode": "production", "asr": "paraformer_cpu", "llm": "mock_llm"}}
+    with reopen() as cli:
+        r = cli.get(f"/studio/projects/{pid}/compliance").json()
+        assert "演示" in str(r["blockers"])
+        assert cli.post(f"/studio/projects/{pid}/gate").json()["hard_reject"] == [cid]
+
+    with sf.begin() as s:
+        s.get(StudioCandidate, parent).scores = {"engine_provenance": {
+            "mode": "production", "asr": "paraformer_cpu", "llm": "ollama_local"}}
+        old = s.scalar(select(StudioArtifact).where(StudioArtifact.kind == "mp4"))
+        old.platform, old.meta = "douyin", {"hooks": {"l2_audio": "unmarked-fixture"}}
+        old_id = old.id
+        s.add(StudioArtifact(project_id=pid, candidate_id=cid, kind="mp4", platform="douyin",
+                             file_path="fixture-approved.mp4", meta={}))
+    with reopen() as cli:
+        scoped = cli.get(f"/studio/projects/{pid}/compliance", params={"platform":"bilibili"}).json()
+        assert "不含平台" in str(scoped["blockers"])
+        current = cli.get(f"/studio/projects/{pid}/compliance", params={"platform":"douyin"}).json()
+        assert not current["blockers"] and old_id in current["historical_or_other_variant_artifact_ids"]
+        assert old_id not in [a["artifact_id"] for a in current["artifacts"]]
+        assert cli.post(f"/studio/projects/{pid}/gate").json()["auto_pass"] == [cid]
+
+    with sf.begin() as s:
+        s.get(StudioMaterial, mid).license_id = None
+    with reopen() as cli:
+        assert "声明" in str(cli.get(f"/studio/projects/{pid}/compliance").json()["blockers"])
+        assert not cli.post(f"/studio/projects/{pid}/gate").json()["auto_pass"]
+
+
+def test_requested_but_empty_dialogue_keeps_export_draft(env):
+    sf, pid, cid, _, _, tmp = env
+    with sf.begin() as session:
+        row = session.scalar(select(StudioArtifact).where(
+            StudioArtifact.project_id == pid, StudioArtifact.kind == "mp4",
+            StudioArtifact.candidate_id == cid,
+        ))
+        row.meta = {**row.meta, "selfcheck": {"defects": [{"type": "no_dialogue_captions"}]}}
+    report = build_compliance_report(sf, pid, platform="douyin")
+    pack = build_pack(sf, pid, ["douyin"], tmp / "missing-dialogue")
+    assert any("无字幕" in x for x in report["blockers"])
+    assert pack["status"] == "draft_only"
+    assert any("无字幕" in x for x in pack["blocking_reasons"])

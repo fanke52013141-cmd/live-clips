@@ -1,13 +1,15 @@
 // 成片审阅台 + 渲染/钩子工坊（前端批 F-3/F-4）。
 // 视频预览 + 平台安全区遮罩 + 剪辑/钩子开关 + L1/L2 文案编辑 + 数字进度轮询。
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { studioPath, StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
 import {
   Alert, Button, Card, Checkbox, Collapse, Descriptions, Input, InputNumber, Modal, Select,
   Space, Switch, Table, Tag, message,
 } from 'antd'
 import {
   studioApi, fmtMs,
-  type StudioArtifact, type StudioCandidate, type StudioProject,
+  type StudioArtifact, type StudioCandidate,
   type PlatformPreset, type RenderOptions, type StudioTask, type HookEstimate,
 } from '../services/studioApi'
 
@@ -19,9 +21,10 @@ const DEFAULT_OPTS: RenderOptions = {
   use_gen_hooks: false,
 }
 
-export default function StudioRenderPage() {
-  const [projects, setProjects] = useState<StudioProject[]>([])
-  const [pid, setPid] = useState<string>('')
+export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
+  const navigate = useNavigate()
+  const [modal, modalContext] = Modal.useModal()
+  const mounted = useRef(true)
   const [opts, setOpts] = useState<RenderOptions>(DEFAULT_OPTS)
   const [task, setTask] = useState<StudioTask | null>(null)
   const [artifacts, setArtifacts] = useState<StudioArtifact[]>([])
@@ -36,13 +39,14 @@ export default function StudioRenderPage() {
   const [genCloud, setGenCloud] = useState(false)
   const [estimate, setEstimate] = useState<HookEstimate | null>(null)
   const [genBusy, setGenBusy] = useState(false)
+  const estimateRequest = useRef(0)
   const [selectedGenIds, setSelectedGenIds] = useState<string[]>([])
   const timer = useRef<number | null>(null)
 
   useEffect(() => {
-    studioApi.projects().then(setProjects).catch((e) => message.error(String(e)))
+    mounted.current = true
     studioApi.platforms().then(setPresets).catch(() => undefined)
-    return () => { if (timer.current) window.clearInterval(timer.current) }
+    return () => { mounted.current = false; if (timer.current) window.clearInterval(timer.current) }
   }, [])
 
   const loadResults = useCallback(async (project: string) => {
@@ -59,20 +63,17 @@ export default function StudioRenderPage() {
     } catch (e) { message.error(String(e)) }
   }, [])
 
-  const onProject = (v: string) => {
-    setPid(v)
-    setTask(null)
-    loadResults(v)
-    studioApi.task(v).then(setTask).catch(() => undefined)
-  }
+  const onProject = (v: string) => navigate(studioPath('render', v))
 
-  const poll = useCallback((project: string) => {
+  const poll = useCallback((project: string, priorId?: string) => {
     if (timer.current) window.clearInterval(timer.current)
     timer.current = window.setInterval(async () => {
       try {
         const t = await studioApi.task(project)
+        if (!mounted.current) return
+        if (!t || t.id === priorId) return
         setTask(t)
-        if (t && t.kind === 'render' && ['done', 'failed', 'cancelled'].includes(t.status)) {
+        if (t.kind === 'render' && ['done', 'failed', 'cancelled'].includes(t.status)) {
           if (timer.current) window.clearInterval(timer.current)
           setBusy(false)
           if (t.status === 'done') { message.success('渲染完成'); loadResults(project) }
@@ -82,15 +83,31 @@ export default function StudioRenderPage() {
     }, 1500)
   }, [loadResults])
 
+  useEffect(() => {
+    if (!pid) return
+    let active = true
+    void loadResults(pid)
+    studioApi.task(pid).then((t) => {
+      if (!active) return
+      setTask(t)
+      if (t?.kind === 'render' && !['done', 'failed', 'cancelled'].includes(t.status)) {
+        setBusy(true)
+        poll(pid)
+      }
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [pid, loadResults, poll])
+
   const doRender = async () => {
     if (!pid) return
     setBusy(true)
     try {
+      const prior = await studioApi.task(pid)
       await studioApi.render(pid, {
         ...opts,
         gen_asset_ids: opts.use_gen_hooks && selectedGenIds.length > 0 ? selectedGenIds : undefined,
       })
-      poll(pid)
+      if (mounted.current) poll(pid, prior?.id)
     } catch (e) { setBusy(false); message.error(String(e)) }
   }
 
@@ -99,14 +116,18 @@ export default function StudioRenderPage() {
   const doEstimate = async () => {
     if (!pid) return
     setGenBusy(true)
-    try { setEstimate(await studioApi.hookEstimate(pid, { level: genLevel, provider: genProvider })) }
-    catch (e) { message.error(String(e)) }
-    finally { setGenBusy(false) }
+    const request = ++estimateRequest.current
+    setEstimate(null)
+    try {
+      const quoted = await studioApi.hookEstimate(pid, { level: genLevel, provider: genProvider })
+      if (request === estimateRequest.current && mounted.current) setEstimate(quoted)
+    } catch (e) { if (request === estimateRequest.current && mounted.current) message.error(String(e)) }
+    finally { if (request === estimateRequest.current && mounted.current) setGenBusy(false) }
   }
 
   const doGenerate = () => {
-    if (!pid || !estimate) return
-    Modal.confirm({
+    if (!pid || !estimate || !estimate.items.length || estimate.provider !== genProvider || estimate.level !== genLevel) return
+    modal.confirm({
       title: '生成费用确认',
       content: (
         <div>
@@ -120,7 +141,8 @@ export default function StudioRenderPage() {
       onOk: async () => {
         try {
           const r = await studioApi.hookGenerate(pid, {
-            level: genLevel, provider: genProvider, confirm: true,
+            level: estimate.level, provider: estimate.provider, confirm: true,
+            candidate_ids: estimate.items.map((i) => i.candidate_id), max_cost: estimate.total,
           })
           message.success(`生成完成：${r.generated.length} 条${r.skipped.length ? `，跳过 ${r.skipped.length} 条` : ''}`)
           setEstimate(null)
@@ -146,12 +168,20 @@ export default function StudioRenderPage() {
   const preset = presets[maskPlatform]
   const mp4s = artifacts.filter((a) => a.kind === 'mp4')
   const hookArts = artifacts.filter((a) => a.kind === 'hook_image' || a.kind === 'hook_video')
-  const coverOf = (cid: string | null) => artifacts.find((a) => a.kind === 'cover' && a.candidate_id === cid)
+  const selectedCover = selected
+    ? artifacts.find((a) => a.kind === 'cover' && a.meta?.source_artifact_id === selected.id) ??
+      (mp4s.filter((a) => a.candidate_id === selected.candidate_id && a.platform === selected.platform).length === 1
+        ? artifacts.find((a) => a.kind === 'cover' && a.candidate_id === selected.candidate_id &&
+          a.platform === selected.platform && !a.meta?.source_artifact_id)
+        : undefined)
+    : undefined
   const renderTask = task && task.kind === 'render' ? task : null
   const prog = renderTask?.progress
 
   return (
     <div style={{ padding: 16, display: 'grid', gap: 16 }}>
+      {modalContext}
+      <StudioStageLinks current="render" pid={pid} />
       <Card size="small" title="渲染 / 钩子工坊">
         <Space wrap>
           <Select
@@ -161,7 +191,10 @@ export default function StudioRenderPage() {
           />
           <Select
             style={{ width: 120 }} value={opts.platform}
-            onChange={(v) => setOpts({ ...opts, platform: v })}
+            onChange={(v) => {
+              const preset = presets[v]
+              setOpts({ ...opts, platform: v, portrait: preset ? preset.height > preset.width : opts.portrait })
+            }}
             options={Object.keys(presets).map((k) => ({ value: k, label: presets[k].name }))}
           />
           <Button type="primary" loading={busy} disabled={!pid} onClick={doRender}>开始渲染</Button>
@@ -169,7 +202,7 @@ export default function StudioRenderPage() {
         </Space>
         <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 8 }}>
           {([
-            ['portrait', '竖屏 9:16'], ['subtitles', '逐词字幕'], ['debreath', '去气口（三重判定）'],
+            ['portrait', opts.portrait ? (opts.platform === 'xhs' ? '适配竖屏 3:4' : '适配竖屏 9:16') : '保留原片比例'], ['subtitles', '对白字幕（有词级时间时高亮）'], ['debreath', '去气口（三重判定）'],
             ['filler_cut', '口头禅剪除（保守）'], ['cold_open', '冷开场（原生钩子）'],
             ['cold_open_jumpcut', '冷开场跳剪原位'], ['flash_forward', '高能闪现+whoosh'],
             ['l1_overlay', 'L1 文字贴片'], ['l2_tts', 'L2 TTS 配音'],
@@ -239,19 +272,19 @@ export default function StudioRenderPage() {
         <Space wrap>
           <Select
             style={{ width: 150 }} value={genLevel}
-            onChange={(v) => { setGenLevel(v); setEstimate(null) }}
+            onChange={(v) => { ++estimateRequest.current; setGenBusy(false); setGenLevel(v); setEstimate(null) }}
             options={[{ value: 3, label: 'L3 生图 B-roll' }, { value: 4, label: 'L4 生视频冷开场' }]}
           />
           <Select
             style={{ width: 200 }} value={genCloud ? 'cloud' : 'mock'}
-            onChange={(v) => { setGenCloud(v === 'cloud'); setEstimate(null) }}
+            onChange={(v) => { ++estimateRequest.current; setGenBusy(false); setGenCloud(v === 'cloud'); setEstimate(null) }}
             options={[
               { value: 'mock', label: 'mock（零费用开发）' },
               { value: 'cloud', label: 'cloud（需配置+付费开关）' },
             ]}
           />
           <Button disabled={!pid} loading={genBusy} onClick={doEstimate}>预估费用</Button>
-          <Button type="primary" disabled={!pid || !estimate} onClick={doGenerate}>
+          <Button type="primary" disabled={!pid || !estimate?.items.length || estimate.provider !== genProvider || estimate.level !== genLevel} onClick={doGenerate}>
             生成（需确认）
           </Button>
           {estimate && (
@@ -359,10 +392,10 @@ export default function StudioRenderPage() {
               )}
             </div>
             <div style={{ flex: 1, minWidth: 280 }}>
-              {coverOf(selected.candidate_id) && (
+              {selectedCover && (
                 <img
                   alt="封面" style={{ width: 120, marginBottom: 8 }}
-                  src={studioApi.artifactFileUrl(coverOf(selected.candidate_id)!.id)}
+                  src={studioApi.artifactFileUrl(selectedCover.id)}
                 />
               )}
               <Descriptions size="small" column={1}>
@@ -370,7 +403,9 @@ export default function StudioRenderPage() {
                   {selected.meta?.selfcheck?.duration_s ?? '—'} s
                 </Descriptions.Item>
                 <Descriptions.Item label="画幅">
-                  {selected.meta?.portrait ? `竖屏（${selected.meta?.portrait_mode}）` : '横屏'}
+                  {selected.meta?.video_width && selected.meta?.video_height
+                    ? `${selected.meta.video_width} × ${selected.meta.video_height}`
+                    : selected.meta?.portrait ? '已适配（历史回执未记分辨率）' : '原片比例（历史回执未记分辨率）'}
                 </Descriptions.Item>
                 <Descriptions.Item label="缺陷扫描">
                   {(selected.meta?.selfcheck?.defects || []).length === 0

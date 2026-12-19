@@ -7,14 +7,13 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from studio.models import (
     StudioCandidate,
     StudioMaterial,
     StudioProject,
-    StudioTranscript,
 )
 
 
@@ -33,6 +32,57 @@ def _candidate_dict(c: StudioCandidate) -> dict:
     }
 
 
+def current_review_condition():
+    """Current revision per source, also for databases that already contain duplicates."""
+    newer = aliased(StudioCandidate)
+    row = StudioCandidate
+    return ~select(newer.id).where(
+        newer.project_id == row.project_id,
+        newer.layer == "clips1",
+        func.coalesce(newer.parent_id, newer.id) == func.coalesce(row.parent_id, row.id),
+        or_(newer.created_at > row.created_at,
+            and_(newer.created_at == row.created_at, newer.id > row.id)),
+    ).correlate(row).exists()
+
+
+def _serialize_decisions(s: Session) -> None:
+    # SQLite's deferred SELECT followed by INSERT otherwise admits two identical retries.
+    if s.get_bind().dialect.name == "sqlite":
+        s.execute(text("BEGIN IMMEDIATE"))
+
+
+def _current(s: Session, source: StudioCandidate) -> StudioCandidate | None:
+    family = source.parent_id or source.id
+    return s.scalar(select(StudioCandidate).where(
+        StudioCandidate.project_id == source.project_id, StudioCandidate.layer == "clips1",
+        func.coalesce(StudioCandidate.parent_id, StudioCandidate.id) == family,
+        current_review_condition(),
+    ))
+
+
+def _record(s: Session, source: StudioCandidate, head: StudioCandidate | None,
+            user: str, **changes) -> StudioCandidate:
+    base = head if head is not None else source
+    fields = {name: getattr(base, name) for name in (
+        "start_ms", "end_ms", "clip_type", "scores", "rank_score", "quote",
+        "reason", "title", "caption", "hook_plan", "adopted", "rejected_reason",
+    )}
+    fields.update(changes)
+    if head is not None and all(getattr(head, k) == v for k, v in fields.items()):
+        return head
+    # Monotonic ordering survives clock rollback and equal-microsecond writes.
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if head is not None and head.created_at is not None:
+        now = max(now, head.created_at.replace(tzinfo=None) + timedelta(microseconds=1))
+    row = StudioCandidate(project_id=source.project_id, layer="clips1",
+                          parent_id=source.parent_id or source.id,
+                          created_at=now, created_by=f"user:{user}", **fields)
+    s.add(row)
+    s.flush()
+    return row
+
+
 def list_candidates(
     sf: sessionmaker[Session], project_id: str, *, layer: str | None = None
 ) -> list[dict]:
@@ -40,6 +90,7 @@ def list_candidates(
         raise ReviewError(f"非法 layer: {layer}")
     with sf() as s:
         q = select(StudioCandidate).where(StudioCandidate.project_id == project_id)
+        q = q.where(or_(StudioCandidate.layer != "clips1", current_review_condition()))
         if layer:
             q = q.where(StudioCandidate.layer == layer)
         rows = s.execute(q.order_by(StudioCandidate.rank_score.desc())).scalars().all()
@@ -81,25 +132,16 @@ def adopt_candidate(
     caption: str | None = None,
 ) -> str:
     """采纳 clips0 → 生成 clips1（可带入出点/标题/文案修改）。返回 clips1 id。"""
-    with sf() as s:
+    with sf.begin() as s:
+        _serialize_decisions(s)
         src = _get_checked(s, candidate_id, "clips0")
-        dur = _material_duration(s, src.project_id)
-        new_start = start_ms if start_ms is not None else src.start_ms
-        new_end = end_ms if end_ms is not None else src.end_ms
-        _check_bounds(new_start, new_end, dur)
-        c1 = StudioCandidate(
-            project_id=src.project_id, layer="clips1", parent_id=src.id,
-            start_ms=new_start, end_ms=new_end, clip_type=src.clip_type,
-            scores=src.scores, rank_score=src.rank_score, quote=src.quote,
-            reason=src.reason,
-            title=title if title is not None else src.title,
-            caption=caption if caption is not None else src.caption,
-            hook_plan=src.hook_plan, adopted=True,
-            created_by=f"user:{user}",
-        )
-        s.add(c1)
-        s.commit()
-        return c1.id
+        head = _current(s, src)
+        base = head if head is not None else src
+        changes = {k: v for k, v in dict(start_ms=start_ms, end_ms=end_ms,
+                                          title=title, caption=caption).items() if v is not None}
+        _check_bounds(changes.get("start_ms", base.start_ms), changes.get("end_ms", base.end_ms),
+                      _material_duration(s, src.project_id))
+        return _record(s, src, head, user, adopted=True, rejected_reason=None, **changes).id
 
 
 def reject_candidate(
@@ -108,19 +150,11 @@ def reject_candidate(
     """否决也落 clips1（adopted=False + 理由），AI 原始候选保留可审计。"""
     if not reason.strip():
         raise ReviewError("否决必须给理由")
-    with sf() as s:
+    with sf.begin() as s:
+        _serialize_decisions(s)
         src = _get_checked(s, candidate_id, "clips0")
-        c1 = StudioCandidate(
-            project_id=src.project_id, layer="clips1", parent_id=src.id,
-            start_ms=src.start_ms, end_ms=src.end_ms, clip_type=src.clip_type,
-            scores=src.scores, rank_score=src.rank_score, quote=src.quote,
-            reason=src.reason, title=src.title, caption=src.caption,
-            adopted=False, rejected_reason=reason,
-            created_by=f"user:{user}",
-        )
-        s.add(c1)
-        s.commit()
-        return c1.id
+        return _record(s, src, _current(s, src), user, adopted=False,
+                       rejected_reason=reason.strip()).id
 
 
 def update_clips1(
@@ -136,24 +170,20 @@ def update_clips1(
     adopted: bool | None = None,
 ) -> dict:
     """人工精修 clips1。clips0 不可改（_get_checked 强制）。"""
-    with sf() as s:
+    with sf.begin() as s:
+        _serialize_decisions(s)
         c = _get_checked(s, clips1_id, "clips1")
-        dur = _material_duration(s, c.project_id)
-        new_start = start_ms if start_ms is not None else c.start_ms
-        new_end = end_ms if end_ms is not None else c.end_ms
-        _check_bounds(new_start, new_end, dur)
-        c.start_ms, c.end_ms = new_start, new_end
-        if title is not None:
-            c.title = title
-        if caption is not None:
-            c.caption = caption
-        if hook_plan is not None:
-            c.hook_plan = hook_plan
-        if adopted is not None:
-            c.adopted = adopted
-        c.created_by = f"user:{user}"
-        s.commit()
-        return _candidate_dict(c)
+        head = _current(s, c)
+        if head is None or c.id != head.id:
+            raise ReviewError("这条审核版本已经过期，请刷新并编辑当前版本")
+        changes = {k: v for k, v in dict(start_ms=start_ms, end_ms=end_ms, title=title,
+                                          caption=caption, hook_plan=hook_plan,
+                                          adopted=adopted).items() if v is not None}
+        _check_bounds(changes.get("start_ms", c.start_ms), changes.get("end_ms", c.end_ms),
+                      _material_duration(s, c.project_id))
+        if adopted:
+            changes["rejected_reason"] = None
+        return _candidate_dict(_record(s, c, c, user, **changes))
 
 
 def get_transcript(sf: sessionmaker[Session], project_id: str) -> dict | None:
@@ -162,12 +192,9 @@ def get_transcript(sf: sessionmaker[Session], project_id: str) -> dict | None:
         p = s.get(StudioProject, project_id)
         if p is None:
             raise ReviewError(f"项目不存在: {project_id}")
-        tr = s.execute(
-            select(StudioTranscript)
-            .where(StudioTranscript.material_id == p.material_id)
-            .order_by(StudioTranscript.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        from studio.engines.cache import project_transcript
+
+        tr = project_transcript(s, p)
         if tr is None:
             return None
         return {

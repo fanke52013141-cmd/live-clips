@@ -10,6 +10,7 @@ import ImportReview from './features/studio/ImportReview'
 import StudioEditor from './features/studio/StudioEditor'
 import SettingsPage from './pages/SettingsPage'
 // SliceStudio 缝合点（UPSTREAM_PATCHES #2）：切片审核台/逐字稿路由
+import { StudioProjectRoute } from './components/StudioProjectRoute'
 import StudioReviewPage from './pages/StudioReviewPage'
 import StudioTranscriptPage from './pages/StudioTranscriptPage'
 // SliceStudio 缝合点（UPSTREAM_PATCHES #3）：成片审阅/钩子工坊/合规发布路由
@@ -60,12 +61,11 @@ function App() {
             <Route path="/project/:id" element={<ProjectDetailPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             {/* SliceStudio 缝合点（UPSTREAM_PATCHES #2） */}
-            <Route path="/studio/review" element={<StudioReviewPage />} />
-            <Route path="/studio/review/:id" element={<StudioReviewPage />} />
-            <Route path="/studio/transcript/:id" element={<StudioTranscriptPage />} />
+            <Route path="/studio/review/:id?" element={<StudioProjectRoute page={StudioReviewPage} stage="review" />} />
+            <Route path="/studio/transcript/:id" element={<StudioProjectRoute page={StudioTranscriptPage} stage="transcript" />} />
             {/* SliceStudio 缝合点（UPSTREAM_PATCHES #3） */}
-            <Route path="/studio/render" element={<StudioRenderPage />} />
-            <Route path="/studio/compliance" element={<StudioCompliancePage />} />
+            <Route path="/studio/render/:id?" element={<StudioProjectRoute page={StudioRenderPage} stage="render" />} />
+            <Route path="/studio/compliance/:id?" element={<StudioProjectRoute page={StudioCompliancePage} stage="compliance" />} />
           </Routes>
         </Content>
       </Layout>

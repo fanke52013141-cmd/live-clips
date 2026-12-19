@@ -117,7 +117,7 @@ def test_ass_path_escape():
 @pytestmark_media
 def test_render_full_pipeline(tmp_path):
     src = make_lavfi_fixture(tmp_path / "src.mp4", seconds=12)
-    p = plan(tmp_path, source_path=str(src))
+    p = plan(tmp_path, source_path=str(src), snap_to_word_boundaries=True)
     events = []
     art = FfmpegRenderer().render(p, events.append)
 

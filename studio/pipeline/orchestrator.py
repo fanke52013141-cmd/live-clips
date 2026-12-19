@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from studio.contracts.selection import process_candidates
+from studio.contracts.selection import CANDIDATE_SCHEMA, process_candidates
 from studio.engines.base import (
     ClipPlan,
     EngineContext,
@@ -25,10 +25,11 @@ from studio.engines.base import (
     ProgressEvent,
     ProgressFn,
     RenderPlan,
+    Sentence,
     TranscriptResult,
     Word,
 )
-from studio.engines.cache import TranscriptCache, file_fingerprint, make_cache_key
+from studio.engines.cache import TranscriptCache, make_cache_key, project_transcript, transcript_fingerprint
 from studio.engines.registry import EngineRegistry, EngineUnavailable
 from studio.models import (
     StudioArtifact,
@@ -36,7 +37,6 @@ from studio.models import (
     StudioMaterial,
     StudioProject,
     StudioTask,
-    StudioTranscript,
 )
 from studio.pipeline.review import review_candidates
 from studio.pipeline.signals_context import apply_resonance, summarize_tracks
@@ -107,6 +107,7 @@ class Pipeline:
 
     def _stage_transcribe(
         self,
+        project_id: str,
         material: MaterialRef,
         task_id: str,
         cancel: threading.Event | None,
@@ -115,11 +116,12 @@ class Pipeline:
     ) -> TranscriptResult:
         res = self._registry.resolve("asr")
         degraded.extend({"engine": d.engine, "reason": d.reason} for d in res.degraded)
-        fp = file_fingerprint(material.file_path)
+        fp = transcript_fingerprint(material.file_path)
         # diarize 开关纳入缓存键：开/关两种转写互不污染（P1-7）
         params = {"language": "zh", "hotwords": [], "diarize": self._settings.diarize_enabled}
-        key = make_cache_key(fp, res.engine.name, getattr(res.engine, "model_size", "default"), params)
-        hit = self._cache.get(key)
+        model = getattr(res.engine, "model_size", None) or getattr(res.engine, "model", "default")
+        key = make_cache_key(fp, res.engine.name, model, params)
+        hit = self._cache.bind(project_id, key)
         if hit is not None:
             self._emit(
                 task_id,
@@ -143,8 +145,10 @@ class Pipeline:
             degraded.extend({"engine": d.engine, "reason": d.reason} for d in dres.degraded)
             tr = dres.engine.assign_speakers(tr, audio_path, progress)
         # 分离完成后才写缓存：说话人标签随转写一起落库
-        self._cache.put(material.material_id, key, tr)
-        return tr
+        bound = self._cache.bind(project_id, key, material_id=material.material_id, fresh=tr)
+        if bound is None:
+            raise RuntimeError("转写已完成，但项目转写关联未保存")
+        return bound
 
     def _stage_signals(
         self,
@@ -216,7 +220,7 @@ class Pipeline:
             f"信号摘要（高能段优先关注）:\n{summarize_tracks(tracks)}\n"
             '输出 {"candidates":[{start_ms,end_ms,clip_type,quote,reason,scores,title,caption}]}'
         )
-        out = res.engine.chat_json(system, user, {})
+        out = res.engine.chat_json(system, user, CANDIDATE_SCHEMA)
         # 契约铁律全部在 studio.contracts（P1-1）：schema/吸附/时长/quote/NMS/归一
         kept, discarded = process_candidates(out, tr, live_type=project.live_type)
         # 复审环（P1-2）：judge→repair→rejudge，每轮落回执；开关在 Profile
@@ -237,7 +241,10 @@ class Pipeline:
                     start_ms=c["start_ms"],
                     end_ms=c["end_ms"],
                     clip_type=c.get("clip_type"),
-                    scores=c.get("scores"),
+                    scores={**(c.get("scores") or {}), "engine_provenance": {
+                        "asr": tr.engine, "llm": res.engine.name,
+                        "model": getattr(res.engine, "model", None), "mode": self._settings.mode,
+                    }},
                     rank_score=c.get("rank_score"),
                     quote=c.get("quote"),
                     reason=c.get("reason"),
@@ -298,7 +305,7 @@ class Pipeline:
         pref_applied = False
         tracks: dict = {}  # 取消/失败早退时回执仍可构造（R-1 修复）
         try:
-            tr = self._stage_transcribe(mat, task_id, cancel, progress, degraded)
+            tr = self._stage_transcribe(project_id, mat, task_id, cancel, progress, degraded)
             self._check_cancel(cancel)
             tracks = self._stage_signals(mat, task_id, cancel, progress, degraded)
             candidate_ids, discarded, review_log, pref_applied = self._stage_analyze(
@@ -451,12 +458,15 @@ class Pipeline:
                 duration_ms=material.duration_ms or 0,
                 danmaku_path=material.danmaku_path,
             )
+            from studio.review_service import current_review_condition
+
             adopted = s.execute(
                 select(StudioCandidate)
                 .where(
                     StudioCandidate.project_id == project_id,
                     StudioCandidate.layer == "clips1",
                     StudioCandidate.adopted.is_(True),
+                    current_review_condition(),
                 )
                 .order_by(StudioCandidate.rank_score.desc())
             ).scalars().all()
@@ -470,18 +480,14 @@ class Pipeline:
                 )
                 for c in adopted
             ]
-            tr_row = s.execute(
-                select(StudioTranscript)
-                .where(StudioTranscript.material_id == mat.material_id)
-                .order_by(StudioTranscript.created_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
+            tr_row = project_transcript(s, project)
             words = (
                 tuple(Word(**w) for w in tr_row.words)
                 if tr_row is not None and tr_row.word_level
                 else ()
             )
             sentences = tuple(tr_row.sentences) if tr_row is not None else ()
+            has_transcript = tr_row is not None
             # P3 生成素材快照：cid → [(kind, file_path, mock)]（mock 禁入真实渲染）
             gen_q = select(StudioArtifact).where(
                 StudioArtifact.project_id == project_id,
@@ -507,8 +513,13 @@ class Pipeline:
         degraded: list[dict] = []
         artifact_ids: list[str] = []
         render_log: list[dict] = []
-        out_dir = self._settings.data_dir / "projects" / project_id / "render"
+        out_dir = self._settings.data_dir / "projects" / project_id / "render" / task_id
         try:
+            if subtitles and not has_transcript:
+                raise ValueError("无法生成对白字幕：本项目尚无逐字稿。请重新分析素材，或明确关闭对白字幕。")
+            if subtitles and not words and not sentences:
+                degraded.append({"engine": "subtitles", "reason": "逐字稿中没有可显示的对白，未生成对白字幕"})
+            sentence_captions = tuple(Sentence(**sen) for sen in sentences) if not words else ()
             res = self._registry.resolve("render")
             degraded.extend({"engine": d.engine, "reason": d.reason} for d in res.degraded)
             for i, clip in enumerate(clips):
@@ -614,6 +625,7 @@ class Pipeline:
                 plan = RenderPlan(
                     clip=clip, platform=platform, portrait=portrait, subtitles=subtitles,
                     out_path=str(out_path), source_path=mat.file_path, words=words,
+                    sentence_captions=sentence_captions,
                     cuts=tuple((c.start_ms, c.end_ms) for c in cuts),
                     cold_open=co_span, cold_open_jumpcut=cold_open_jumpcut,
                     flash_forward=ff_span,
@@ -629,7 +641,7 @@ class Pipeline:
                     row = StudioArtifact(
                         project_id=project_id, candidate_id=clip.candidate_id,
                         kind="mp4", platform=platform, file_path=art.file_path,
-                        size_bytes=art.size_bytes, meta=art.meta,
+                        size_bytes=art.size_bytes, meta={**art.meta, "review_revision_id": clip.candidate_id},
                         # 稳定内容 ID（P3 回流对账键）：项目+候选决定，重渲染不变
                         content_id=f"{project_id[:8]}-{clip.candidate_id[:8]}",
                     )
@@ -656,7 +668,7 @@ class Pipeline:
                         crow = StudioArtifact(
                             project_id=project_id, candidate_id=clip.candidate_id,
                             kind="cover", platform=platform, file_path=cover_meta["file_path"],
-                            size_bytes=cover_meta["size_bytes"], meta=cover_meta,
+                            size_bytes=cover_meta["size_bytes"], meta={**cover_meta, "source_artifact_id": entry["artifact_id"]},
                         )
                         s.add(crow)
                         s.flush()

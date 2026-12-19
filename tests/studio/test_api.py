@@ -284,3 +284,17 @@ def test_waveform_endpoint_and_cache(env, tmp_path):
     r2 = client.get(f"/studio/projects/{p['id']}/waveform")
     assert r2.json()["cached"] is True
     assert r2.json()["peaks"] == data["peaks"]
+
+@pytest.mark.parametrize("origin, permitted", [
+    ("http://localhost:3000", True), ("http://127.0.0.1:3000", True),
+    ("http://localhost:5173", True), ("http://127.0.0.1:5173", True),
+    ("http://localhost:3001", False), ("https://example.org", False),
+])
+def test_studio_browser_origins(env, origin, permitted):
+    client, _, _ = make_client(env)
+    response = client.options("/studio/projects", headers={
+        "Origin": origin, "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "Content-Type",
+    })
+    assert response.status_code == (200 if permitted else 400)
+    assert response.headers.get("Access-Control-Allow-Origin") == (origin if permitted else None)

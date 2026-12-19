@@ -122,3 +122,12 @@ def test_low_score_standalone_true_still_fails():
     llm = ScriptedLLM([verdict, OK], repair={"start_ms": 0, "end_ms": 18300, "reason": "x"})
     kept, _, log = review_candidates([cand()], make_tr(), llm, live_type="ecommerce", duration_range=DR)
     assert len(kept) == 1 and log[0]["verdict"] == "repaired"
+
+def test_repair_cannot_keep_quote_lost_by_shrinking_clip():
+    llm = ScriptedLLM([BAD], repair={"start_ms": 5400, "end_ms": 9900, "reason": "去掉开头"})
+    kept, discarded, log = review_candidates([cand()], make_tr(), llm,
+                                            live_type="ecommerce", duration_range=DR)
+    assert kept == []
+    assert "quote 不在片段内" in discarded[0]["reason"]
+    assert log[0]["verdict"] == "repair_rejected"
+    assert len(llm.calls) == 2

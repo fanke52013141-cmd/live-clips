@@ -5,7 +5,7 @@ chains:
   asr: [bailian, whisper_cpu, paraformer_cpu, mock]
   diarize: [campp_cpu, mock]
   signals: [danmaku, audio, mock]   # 并行抽取器列表，非降级链
-  llm: [openai_cloud, ollama_local, mock]
+  llm: [ollama_local, mock]  # 正式模式使用本地模型；mock 仅显式 demo 可用
   hooks: [text_overlay, edge_tts, mock]
   render: [x264, mock]
 options:

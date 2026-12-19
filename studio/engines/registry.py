@@ -2,7 +2,7 @@
 
 P0 规则：
 - 引擎链中「未实现」的名字记为降级原因继续向后找，不抛错（真实引擎 P0-4 起逐个注册）。
-- mock 永远兜底；整条链都不可用才抛 EngineUnavailable。
+- 正式模式禁用模拟引擎；演示模式可显式降级。
 - resolve 结果带 degraded 列表，调用方必须写进任务进度与回执。
 """
 from __future__ import annotations
@@ -51,6 +51,7 @@ def default_factories() -> dict[str, Callable[[], Engine]]:
     from studio.engines.asr_paraformer import ParaformerASR
     from studio.engines.asr_whisper import WhisperASR
     from studio.engines.diarize_campp import CamppDiarizer
+    from studio.engines.llm_ollama import OllamaLocalLLM
     from studio.engines.hooks_text import TextOverlayHook
     from studio.engines.hooks_tts import TtsHook
     from studio.engines.render_ffmpeg import FfmpegRenderer
@@ -66,6 +67,7 @@ def default_factories() -> dict[str, Callable[[], Engine]]:
         "mock_render": mock.MockRenderer,
         # 真实 ASR 引擎（P0-4）；懒加载重依赖，available() 显式探测
         "bailian": BailianASR,
+        "ollama_local": OllamaLocalLLM,
         "whisper_cpu": WhisperASR,
         "paraformer_cpu": ParaformerASR,
         # 信号抽取器（P1-4）：纯 CPU，双档案无差别
@@ -103,9 +105,14 @@ class EngineRegistry:
         self._cache[name] = eng
         return eng
 
+    def _allowed(self, name: str) -> bool:
+        return self._settings.mode == "demo" or not (name == "mock" or name.startswith("mock_"))
+
     def resolve_name(self, name: str) -> Resolution:
         """按名字解析单个引擎（signals 并行抽取器用）。"""
         degraded: list[Degradation] = []
+        if not self._allowed(name):
+            raise EngineUnavailable(f"正式模式禁用演示引擎: {name}")
         eng = self._get(name)
         if eng is None:
             raise EngineUnavailable(f"引擎未实现: {name}")
@@ -120,6 +127,9 @@ class EngineRegistry:
         for name in chain:
             # 链尾统一兜底到对应阶段的 mock（显式映射，避免单复数歧义）
             effective = name if name != "mock" else _STAGE_MOCK[stage]
+            if not self._allowed(effective):
+                degraded.append(Degradation(name, "正式模式禁用演示引擎"))
+                continue
             eng = self._get(effective)
             if eng is None:
                 degraded.append(Degradation(name, "引擎未实现"))

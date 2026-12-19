@@ -11,9 +11,8 @@ from __future__ import annotations
 from studio.contracts.selection import (
     DURATION_PRESETS,
     DEFAULT_DURATION,
-    quote_ok,
+    quote_evidence,
 )
-from studio.contracts.text import normalize_text
 from studio.engines.base import LLMClient, TranscriptResult
 
 JUDGE_SYSTEM = (
@@ -65,7 +64,7 @@ def _passes(verdict: dict) -> bool:
 
 def _validate_repair(
     old: dict, new_start: int, new_end: int, tr: TranscriptResult,
-    lo: int, hi: int, full_text: str,
+    lo: int, hi: int,
 ) -> str | None:
     """代码级校验修复边界。返回拒绝原因或 None。"""
     starts = [s.start_ms for s in tr.sentences]
@@ -82,8 +81,6 @@ def _validate_repair(
         return "修复超出相邻句范围"
     if not (lo <= new_end - new_start <= hi):
         return f"修复后时长不符({(new_end - new_start) / 1000:.1f}s)"
-    if not quote_ok(old.get("quote", ""), full_text):
-        return "修复后 quote 失效"
     return None
 
 
@@ -100,7 +97,6 @@ def review_candidates(
     if not enabled or not kept:
         return list(kept), [], []
     lo, hi = duration_range or DURATION_PRESETS.get(live_type, DEFAULT_DURATION)
-    full_text = normalize_text("".join(s.text for s in tr.sentences))
 
     out_kept: list[dict] = []
     discarded: list[dict] = []
@@ -119,7 +115,11 @@ def review_candidates(
         repair_inp = inp + f"\n复审理由: {verdict.get('reason', '')}\n请给出修复后的 start_ms/end_ms（必须为句界）。"
         fix = llm.chat_json(REPAIR_SYSTEM, repair_inp, REPAIR_SCHEMA)
         rounds.append({"action": "repair", "output": fix})
-        why = _validate_repair(c, int(fix["start_ms"]), int(fix["end_ms"]), tr, lo, hi, full_text)
+        start, end = int(fix["start_ms"]), int(fix["end_ms"])
+        why = _validate_repair(c, start, end, tr, lo, hi)
+        evidence = None if why else quote_evidence(c.get("quote", ""), tr, start, end)
+        if not why and evidence is None:
+            why = "修复后 quote 不在片段内"
         if why:
             discarded.append({"title": title, "reason": f"复审修复被拒: {why}"})
             log.append({"title": title, "verdict": "repair_rejected", "rounds": rounds})
@@ -127,7 +127,8 @@ def review_candidates(
 
         c2 = dict(c)
         c2["repair"] = {"old_start_ms": c["start_ms"], "old_end_ms": c["end_ms"]}
-        c2["start_ms"], c2["end_ms"] = int(fix["start_ms"]), int(fix["end_ms"])
+        c2["start_ms"], c2["end_ms"] = start, end
+        c2["scores"] = {**c2.get("scores", {}), "quote_evidence": evidence}
         verdict2 = llm.chat_json(JUDGE_SYSTEM, _judge_input(c2, tr), JUDGE_SCHEMA)
         rounds.append({"action": "rejudge", "output": verdict2})
         if _passes(verdict2):

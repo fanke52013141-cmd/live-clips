@@ -46,6 +46,9 @@ class ParaformerASR:
             return Path(env)
         return Path.home() / ".cache" / "modelscope"
 
+    def _model_dir(self) -> Path:
+        return self._cache_root() / "models" / _MODEL_ID.replace("/", "--") / "snapshots" / "master"
+
     def available(self, ctx: EngineContext) -> tuple[bool, str]:
         if self._model_factory is not None:
             return True, ""  # 注入 factory = 调用方自带模型，跳过依赖探测
@@ -53,9 +56,8 @@ class ParaformerASR:
             import funasr  # noqa: F401
         except ImportError:
             return False, "funasr 未安装"
-        root = self._cache_root()
         # 必须查到具体模型权重，缓存根目录存在不代表本模型已下载
-        model_dir = root / "models" / _MODEL_ID.replace("/", "--") / "snapshots" / "master"
+        model_dir = self._model_dir()
         if not (model_dir / "model.pt").exists():
             return False, f"模型未下载: {model_dir}（需用户批准后下载）"
         return True, ""
@@ -71,10 +73,12 @@ class ParaformerASR:
         if self._model_factory is not None:
             model = self._model_factory()
         else:
-            os.environ["MODELSCOPE_CACHE"] = str(self._cache_root())
+            model_dir = self._model_dir()
+            if not (model_dir / "model.pt").is_file():
+                raise RuntimeError("本地 Paraformer 权重不可用，未尝试下载")
             from funasr import AutoModel
 
-            model = AutoModel(model=_MODEL_ID, device=self.device, disable_update=True)
+            model = AutoModel(model=str(model_dir), device=self.device, disable_update=True)
         progress(ProgressEvent("transcribing", 0, 1, "段", message="paraformer 转写中"))
         res = model.generate(
             input=audio_path,

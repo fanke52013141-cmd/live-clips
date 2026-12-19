@@ -13,6 +13,10 @@
 from __future__ import annotations
 
 import logging
+import math
+from bisect import bisect_left
+from functools import lru_cache
+from itertools import accumulate
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -39,29 +43,41 @@ def density_windows(
     top_k 缺省按"每 5 分钟一个名额"伸缩（Clips Kitty 的预算公式 max(12, 时长//300)
     的保守版），避免长视频后段的峰值拿不到名额。
     """
-    if not events_per_second or duration_sec <= 0:
+    if not events_per_second or duration_sec <= 0 or window_sec <= 0 or step_sec <= 0:
         return []
     if top_k is None:
         top_k = max(6, min(30, int(duration_sec // 300)))
-    if window_sec > duration_sec:
-        window_sec = duration_sec
-
-    times = sorted(events_per_second)
-    candidates: list[tuple[float, int]] = []
-    for start in range(times[0], max(0, times[-1] - int(window_sec)) + 1, max(1, int(step_sec))):
-        end = min(start + window_sec, duration_sec)
-        density = sum(count for sec, count in events_per_second.items() if start <= sec < end)
-        if density > 0:
-            candidates.append((float(start), density))
-    candidates.sort(key=lambda pair: pair[1], reverse=True)
-
+    if top_k <= 0:
+        return []
+    window_sec = min(window_sec, duration_sec)
+    times = sorted(sec for sec, n in events_per_second.items() if 0 <= sec < duration_sec and n > 0)
+    if not times:
+        return []
+    counts = list(accumulate((events_per_second[t] for t in times), initial=0))
+    moments = list(accumulate((t * events_per_second[t] for t in times), initial=0))
+    # Slide across the *media* timeline, including the exact final offset when it
+    # is off-grid. Prefix sums avoid rescanning thousands of comments per window.
+    last = duration_sec - window_sec
+    step = min(max(step_sec, 1), window_sec)
+    starts = [i * step for i in range(math.ceil(last / step))]
+    starts.append(last)
+    candidates = []
+    for start in starts:
+        end = start + window_sec
+        left, right = bisect_left(times, start), bisect_left(times, end)
+        strength = counts[right] - counts[left]
+        if strength:
+            center = (moments[right] - moments[left]) / strength
+            candidates.append((-strength, abs((start + end) / 2 - center), start, end, left, right))
     picked: list[tuple[float, float]] = []
-    for start, _density in candidates:
-        end = min(start + window_sec, duration_sec)
-        if any(min(end, other_end) - max(start, other_start) > max_overlap_sec
-               for other_start, other_end in picked):
-            continue  # 与已选候选高度重叠：同一波高能，不重复占名额
+    covered_events = set()
+    for _, _, start, end, left, right in sorted(candidates):
+        if any(min(end, y) - max(start, x) > max_overlap_sec for x, y in picked):
+            continue
+        if all(i in covered_events for i in range(left, right)):
+            continue  # a second angle on exactly the same burst must not use a quota
         picked.append((start, end))
+        covered_events.update(range(left, right))
         if len(picked) >= top_k:
             break
     return picked
@@ -127,9 +143,10 @@ def recalled_spans(
     """召回入口：返回候选区间的行号列表；信号不足返回 None（调用方回退全量）。
 
     信号优先级：弹幕（真实观众投票）> 字幕行密度（零依赖兜底）。
-    top_ratio 控制召回强度：候选区间总时长约占素材的 top_ratio（默认 25%）。
+    top_ratio 是候选时长硬上限（默认 25%）。密集信号但没有完整字幕行能入预算时返回 []。
     """
     signal = danmaku_per_second if danmaku_per_second else subtitle_events_per_second(srt_entries or [])
+    signal = {s: n for s, n in signal.items() if 0 <= s < duration_sec and n > 0}
     total_events = sum(signal.values())
     if total_events < min_events or duration_sec <= 0:
         logger.info('召回层跳过：信号稀疏（events=%d < %d），回退全量路径', total_events, min_events)
@@ -139,23 +156,71 @@ def recalled_spans(
                              step_sec=step_sec, max_overlap_sec=max_overlap_sec)
     if not picked:
         return None
-    spans = to_row_spans(picked, rows, total_sec=duration_sec)
-    if not spans:
+    if not rows:
         return None
-
-    # 召回强度收敛：候选区间行数占比超过 top_ratio 时，只保留密度最高的前若干区间
-    span_seconds = [(rows[last]['end'] - rows[first]['start'], first, last) for first, last in spans]
-    total = max(rows[-1]['end'] - rows[0]['start'], 1.0)
-    budget = total * top_ratio
+    budget = duration_sec * max(0.0, min(1.0, top_ratio))
     kept: list[tuple[int, int]] = []
-    used = 0.0
-    for seconds, first, last in sorted(span_seconds, reverse=True):
-        if used + seconds > budget and kept:
-            break
-        kept.append((first, last))
-        used += seconds
-    kept.sort()
-    kept_seconds = sum(rows[last]['end'] - rows[first]['start'] for first, last in kept)
-    logger.info('召回层：%d 个候选区间（%.0f%% 素材时长），信号事件 %d 条',
-                len(kept), 100.0 * kept_seconds / max(total, 1.0), total_events)
+
+    @lru_cache(maxsize=512)
+    def cost(first: int, last: int) -> float:
+        # Subtitle end times may overlap or even decrease (two simultaneous speakers).
+        return (max(rows[i]['end'] for i in range(first, last + 1))
+                - min(rows[i]['start'] for i in range(first, last + 1)))
+
+    def combined(first: int, last: int) -> list[tuple[int, int]]:
+        result: list[tuple[int, int]] = []
+        for i, j in sorted([*kept, (first, last)]):
+            if result:
+                a, b = result[-1]
+                if i <= b or (i == b + 1 and rows[i]['start'] <= rows[b]['end']):
+                    result[-1] = a, max(b, j)
+                    continue
+            result.append((i, j))
+        return result
+
+    def fit(i: int, j: int) -> list[tuple[int, int]] | None:
+        intervals = combined(i, j)
+        used = sum(cost(a, b) for a, b in intervals)
+        return intervals if used <= budget + 1e-8 else None
+
+    # Preserve hotness order through budgeting. Buy content before optional
+    # context. If a whole window doesn't fit, start at the strongest second and
+    # extend by complete subtitle rows; never spend beyond the hard duration cap.
+    any_spoken_context = False
+    for pad in (0.0, DEFAULT_PAD_SEC):
+        for start, end in picked:
+            span = to_row_spans([(start, end)], rows, pad_sec=pad, total_sec=duration_sec)
+            if not span:
+                continue
+            first, last = span[0]
+            any_spoken_context = True
+            entire = fit(first, last)
+            if entire is not None:
+                kept = entire
+                continue
+            peak = max((t for t in signal if start <= t < end),
+                       key=lambda t: (signal[t], -abs(t - (start + end) / 2), -t))
+            # Prefer the containing subtitle, then the closest spoken context.
+            def distance(i):
+                return max(rows[i]['start'] - peak, peak - rows[i]['end'], 0)
+            anchor = min(range(first, last + 1), key=lambda i: (distance(i), abs(rows[i]['start'] - peak)))
+            left = right = anchor
+            partial = fit(left, right)
+            if partial is None:
+                continue
+            while left > first or right < last:
+                sides = ([left - 1] if left > first else []) + ([right + 1] if right < last else [])
+                for i in sorted(sides, key=distance):
+                    candidate = fit(min(i, left), max(i, right))
+                    if candidate is not None:
+                        partial, left, right = candidate, min(i, left), max(i, right)
+                        break
+                else:
+                    break
+            kept = partial
+    if not any_spoken_context:
+        return None  # a crowd reaction in a silent gap is no usable transcript signal
+    covered = sum(cost(a, b) for a, b in kept)
+    logger.info('召回层：%d 个候选区间（%.1fs / %.1fs 预算），信号事件 %d 条',
+                len(kept), covered, budget, total_events)
     return kept

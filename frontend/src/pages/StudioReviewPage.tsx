@@ -1,12 +1,13 @@
 // SliceStudio 候选审核台（P1-6c 核心页）。
 // 理念：AI 出候选（clips0 只读），人工采纳/否决/精修落 clips1，全程可溯源。
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { studioPath, StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
 import {
   Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message,
 } from 'antd'
 import {
-  StudioCandidate, StudioProject, StudioTask, fmtMs, studioApi,
+  StudioCandidate, StudioTask, candidateOrigin, fmtMs, studioApi,
 } from '../services/studioApi'
 import StudioTimelinePanel from '../components/StudioTimelinePanel'
 
@@ -14,17 +15,21 @@ const USER = 'reviewer' // P1 单用户；多用户鉴权随上游 JWT 缝合
 
 type Tracks = Record<string, { bucket_ms: number; series: Record<string, number[]> }>
 
-export default function StudioReviewPage() {
-  const { id } = useParams<{ id: string }>()
-  const [projects, setProjects] = useState<StudioProject[]>([])
-  const [pid, setPid] = useState<string | undefined>(id)
+export default function StudioReviewPage({ pid, projects, refreshProjects }: StudioPageProps) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const fromUpstream = !pid && new URLSearchParams(location.search).get('from') === 'autoclip'
+  const suggestedName = fromUpstream && typeof location.state?.suggestedName === 'string' ? location.state.suggestedName : undefined
+  const setPid = (v: string) => navigate(studioPath('review', v))
   const [clips0, setClips0] = useState<StudioCandidate[]>([])
   const [clips1, setClips1] = useState<StudioCandidate[]>([])
   const [task, setTask] = useState<StudioTask | null>(null)
+  const [pendingRun, setPendingRun] = useState<{ priorId?: string; since: number; submitted: boolean } | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [adoptTarget, setAdoptTarget] = useState<StudioCandidate | null>(null)
   const [rejectTarget, setRejectTarget] = useState<StudioCandidate | null>(null)
   const [editTarget, setEditTarget] = useState<StudioCandidate | null>(null)
+  const [transcriptEngine, setTranscriptEngine] = useState('')
   const [words, setWords] = useState<{ text: string; start_ms: number; end_ms: number }[]>([])
   const [signals, setSignals] = useState<Tracks | null>(null)
   const [waveform, setWaveform] = useState<number[] | null>(null)
@@ -35,13 +40,13 @@ export default function StudioReviewPage() {
   const [rejectForm] = Form.useForm()
   const [editForm] = Form.useForm()
   const timer = useRef<number | null>(null)
+  const refreshSequence = useRef(0)
 
   const refresh = useCallback(async (target?: string) => {
     const p = target ?? pid
+    if (!p) return
+    const requestId = ++refreshSequence.current
     try {
-      const ps = await studioApi.projects()
-      setProjects(ps)
-      if (!p) return
       const [c0, c1, t, tr, sig, mats, wf] = await Promise.all([
         studioApi.candidates(p, 'clips0'),
         studioApi.candidates(p, 'clips1'),
@@ -51,34 +56,59 @@ export default function StudioReviewPage() {
         studioApi.materials(),
         studioApi.waveform(p).catch(() => null),
       ])
+      if (requestId !== refreshSequence.current) return
       setClips0(c0)
       setClips1(c1)
       setTask(t)
+      setPendingRun((pending) => pending?.submitted && t?.kind === 'analyze' && t.id !== pending.priorId ? null : pending)
+      setTranscriptEngine(tr?.engine ?? '')
       setWords(((tr?.words || []) as { text?: string; w?: string; start_ms: number; end_ms: number }[])
         .map((w) => ({ text: w.text ?? w.w ?? '', start_ms: w.start_ms, end_ms: w.end_ms })))
       setSignals(sig)
       setWaveform(wf?.peaks ?? null)
-      const proj = ps.find((x) => x.id === p)
+      const proj = projects.find((x) => x.id === p)
       const mat = mats.find((m) => m.id === proj?.material_id)
       setMaterialId(mat?.id ?? null)
       setDurationMs(mat?.duration_ms ?? 0)
     } catch (e) {
+      if (requestId !== refreshSequence.current) return
       message.error(`加载失败: ${(e as Error).message}（请确认 studio API 已启动）`)
     }
-  }, [pid])
+  }, [pid, projects])
 
   useEffect(() => { void refresh() }, [refresh])
 
-  // 运行中轮询进度（数字增长可见）
-  useEffect(() => {
-    const running = task && !['done', 'failed', 'cancelled'].includes(task.status)
-    if (running && pid) {
-      timer.current = window.setTimeout(() => void refresh(), 1500)
-    }
-    return () => { if (timer.current) window.clearTimeout(timer.current) }
-  }, [task, pid, refresh])
-
+  // POST 的启动回执可能早于任务入库。连续查询直到看到本轮任务，不能把旧任务
+  // 或暂时的 null 当作结束（快速新建项目后立即运行时尤其容易触发）。
   const running = !!task && !['done', 'failed', 'cancelled'].includes(task.status)
+  useEffect(() => {
+    if (!pid || (!running && !pendingRun?.submitted)) return
+    timer.current = window.setInterval(() => {
+      if (pendingRun && Date.now() - pendingRun.since > 30_000) {
+        setPendingRun(null)
+        message.warning('暂未读到本轮分析状态，请刷新确认，不要重复提交。')
+        return
+      }
+      void refresh()
+    }, 1500)
+    return () => { if (timer.current) window.clearInterval(timer.current) }
+  }, [running, pendingRun, pid, refresh])
+
+  const doRun = async () => {
+    if (!pid || running || pendingRun) return
+    setPendingRun({ since: Date.now(), submitted: false })
+    try {
+      const prior = await studioApi.task(pid)
+      await studioApi.run(pid)
+      setPendingRun({ priorId: prior?.id, since: Date.now(), submitted: true })
+      message.success('管线已启动')
+      void refresh()
+    } catch (e) {
+      setPendingRun(null)
+      message.error((e as Error).message)
+    }
+  }
+
   const prog = task?.progress
 
   const doCreate = async () => {
@@ -136,6 +166,11 @@ export default function StudioReviewPage() {
   const weak = (c: StudioCandidate) =>
     !!(c.scores && (c.scores as Record<string, unknown>).not_recommended)
 
+  function displayTitle(value: string | null, candidate: StudioCandidate) {
+    const parent = candidate.parent_id ? clips0.find((c) => c.id === candidate.parent_id) : undefined
+    const origin = candidateOrigin(parent ?? candidate)
+    return <>{origin === 'demo' && <Tag color="orange">演示</Tag>}{origin === 'unknown' && <Tag>来源未记录</Tag>}{value}</>
+  }
   const cols0 = [
     { title: '分', dataIndex: 'rank_score', width: 110,
       render: (v: number | null, c: StudioCandidate) => (
@@ -147,7 +182,7 @@ export default function StudioReviewPage() {
     { title: '类型', dataIndex: 'clip_type', width: 70 },
     { title: '区间', width: 110,
       render: (_: unknown, c: StudioCandidate) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
-    { title: '标题', dataIndex: 'title', ellipsis: true },
+    { title: '标题', dataIndex: 'title', ellipsis: true, render: displayTitle },
     { title: '理由', dataIndex: 'reason', ellipsis: true },
     { title: '操作', width: 150, render: (_: unknown, c: StudioCandidate) => (
       <Space>
@@ -168,7 +203,7 @@ export default function StudioReviewPage() {
       c.adopted ? <Tag color="green">已采纳</Tag> : <Tag color="red">已否决</Tag> },
     { title: '区间', width: 110,
       render: (_: unknown, c: StudioCandidate) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
-    { title: '标题', dataIndex: 'title', ellipsis: true },
+    { title: '标题', dataIndex: 'title', ellipsis: true, render: displayTitle },
     { title: '否决理由', dataIndex: 'rejected_reason', ellipsis: true },
     { title: '操作者', dataIndex: 'created_by', width: 110 },
     { title: '操作', width: 80, render: (_: unknown, c: StudioCandidate) => (
@@ -184,33 +219,37 @@ export default function StudioReviewPage() {
 
   return (
     <div style={{ padding: 16, maxWidth: 1200, margin: '0 auto' }}>
+      {fromUpstream && <Alert type="info" showIcon style={{ marginBottom: 12 }}
+        message="从 AutoClip 进入独立审核台" description="如原片已导入，请选择已有项目；否则新建项目并确认原片路径。不会自动复制或启动分析。" />}
       <Space style={{ marginBottom: 12 }} wrap>
         <Select
           style={{ width: 280 }}
           placeholder="选择项目"
-          value={pid}
+          value={pid || undefined}
           onChange={(v) => setPid(v)}
           options={projects.map((p) => ({ value: p.id, label: `${p.name}（${p.status}）` }))}
         />
-        <Button onClick={() => void refresh()}>刷新</Button>
+        <Button onClick={refreshProjects}>刷新</Button>
         <Button onClick={() => { createForm.resetFields(); setCreateOpen(true) }}>新建项目</Button>
         {pid && (
           <>
-            <Button type="primary" disabled={running} onClick={async () => {
-              try { await studioApi.run(pid); message.success('管线已启动'); void refresh() }
-              catch (e) { message.error((e as Error).message) }
-            }}>运行管线</Button>
+            <Button type="primary" disabled={running || !!pendingRun} onClick={doRun}>运行管线</Button>
             <Button danger disabled={!running} onClick={async () => {
               await studioApi.cancel(pid); void refresh()
             }}>取消</Button>
-            <Link to={`/studio/transcript/${pid}`}><Button>逐字稿</Button></Link>
-            <Link to="/studio/render"><Button>渲染审阅</Button></Link>
-            <Link to="/studio/compliance"><Button>合规发布</Button></Link>
+            <StudioStageLinks current="review" pid={pid} />
           </>
         )}
       </Space>
 
-      {task && (
+      {(transcriptEngine.startsWith('mock') || task?.receipt?.mode === 'demo' || task?.receipt?.demo === true || clips0.some((c) => candidateOrigin(c) === 'demo')) && (
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+          message="演示结果，仅供试用工作流程" description="此项目含模拟分析或转写，不代表原片事实，不应直接发布。" />
+      )}
+
+      {pendingRun && <Alert type="info" style={{ marginBottom: 12 }} message="正在启动本轮分析…" />}
+
+      {task && !pendingRun && (
         <Alert
           style={{ marginBottom: 12 }}
           type={task.status === 'failed' ? 'error' : running ? 'info' : 'success'}
@@ -257,7 +296,7 @@ export default function StudioReviewPage() {
 
       <Modal title="新建项目（本地素材入库）" open={createOpen} onOk={doCreate}
         onCancel={() => setCreateOpen(false)} destroyOnClose>
-        <Form form={createForm} layout="vertical">
+        <Form form={createForm} layout="vertical" initialValues={{ name: suggestedName }}>
           <Form.Item name="file_path" label="视频文件绝对路径" rules={[{ required: true }]}>
             <Input placeholder="D:\videos\live.mp4" />
           </Form.Item>

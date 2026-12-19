@@ -1,7 +1,7 @@
 """ffmpeg 渲染引擎（04 号方案 §10 的 P2-1 子集）。
 
 本批实现：
-1. 词边界切割：入/出点吸附最近词边界（无词级时间戳则原样），偏移写回执
+1. 已采纳的入/出点原样切割；自动模式可显式启用 200ms 内吸附，偏移写回执
 2. 30ms 音频淡化防爆音（afade in/out）
 3. 两遍 loudnorm 响度归一（I=-14:TP=-1.5:LRA=11，第二遍用实测值 linear）
 4. 逐词字幕：ASS 卡拉 OK 式高亮（当前词变色），语义断行（标点/≤12字），
@@ -18,18 +18,22 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from studio.export.platforms import PLATFORMS
 from studio.engines.base import (
     ArtifactRef,
     EngineContext,
     ProgressEvent,
     ProgressFn,
     RenderPlan,
+    Sentence,
     Word,
 )
 
 FADE_S = 0.03
 BROLL_IMAGE_S = 2.0  # L3 生图片头静帧时长（P3）
 MAX_LINE_CHARS = 12
+MAX_SNAP_MS = 200
+CAPTION_BREAK_MS = 350  # 明显停顿分行；不提前显示下一句
 _PUNCT = "，。！？、；：,.!?;:"
 _HIGHLIGHT = r"{\c&H00FFFF&}"  # ASS BGR 黄色
 _NORMAL = r"{\c&HFFFFFF&}"
@@ -38,7 +42,7 @@ _NORMAL = r"{\c&HFFFFFF&}"
 def snap_to_words(
     start_ms: int, end_ms: int, words: tuple[Word, ...] | list[Word]
 ) -> tuple[int, int, dict]:
-    """吸附最近词边界。返回 (start, end, 偏移回执)。无词则原样。"""
+    """显式辅助吸附；任一端超过上限则保留原区间，不放大用户选择。"""
     if not words:
         return start_ms, end_ms, {"snapped": False}
     starts = [w.start_ms for w in words]
@@ -47,6 +51,9 @@ def snap_to_words(
     ne = min(ends, key=lambda v: abs(v - end_ms))
     if ne <= ns:  # 吸附后空区间 → 放弃吸附，保留原切点（回执记录）
         return start_ms, end_ms, {"snapped": False, "reason": "吸附后区间为空"}
+    if max(abs(ns - start_ms), abs(ne - end_ms)) > MAX_SNAP_MS:
+        return start_ms, end_ms, {"snapped": False, "reason": "词边界超过吸附上限",
+                                   "max_offset_ms": MAX_SNAP_MS}
     return ns, ne, {
         "snapped": True,
         "start_offset_ms": abs(ns - start_ms),
@@ -60,6 +67,9 @@ def group_lines(words: list[Word]) -> list[list[Word]]:
     cur: list[Word] = []
     size = 0
     for w in words:
+        if cur and w.start_ms - cur[-1].end_ms >= CAPTION_BREAK_MS:
+            lines.append(cur)
+            cur, size = [], 0
         cur.append(w)
         size += len(w.text)
         if (w.text and w.text[-1] in _PUNCT) or size >= MAX_LINE_CHARS:
@@ -83,8 +93,17 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def _ass_header(portrait: bool, with_hook: bool = False, with_aigc: bool = False) -> str:
-    res_x, res_y = (1080, 1920) if portrait else (1920, 1080)
+def _target_portrait_size(platform: str) -> tuple[int, int]:
+    # A manual portrait override on a landscape target historically means 9:16.
+    preset = PLATFORMS.get(platform, {})
+    if preset.get("height", 0) > preset.get("width", 0):
+        return preset["width"], preset["height"]
+    return 1080, 1920
+
+
+def _ass_header(portrait: bool, with_hook: bool = False, with_aigc: bool = False,
+                canvas_size: tuple[int, int] | None = None) -> str:
+    res_x, res_y = canvas_size or ((1080, 1920) if portrait else (1920, 1080))
     font_size = 64 if portrait else 58
     margin_v = 160 if portrait else 80
     header = (
@@ -152,9 +171,10 @@ def _ass_events(
         texts = [_ass_escape(w.text) for w in line]
         for i, w in enumerate(line):
             ev_start = max(w.start_ms, clip_start_ms)
-            ev_end = min(line[i + 1].start_ms if i + 1 < len(line) else line_end, clip_end_ms)
-            if ev_end <= ev_start:
-                ev_end = min(ev_start + 80, clip_end_ms)  # 极短词保底可见
+            # 结束于实际词尾；相邻词重叠时截到下一词开始，不把静音误作长词。
+            ev_end = min(w.end_ms, clip_end_ms)
+            if i + 1 < len(line):
+                ev_end = min(ev_end, line[i + 1].start_ms)
             if ev_end <= ev_start:
                 continue
             marked = "".join(
@@ -167,24 +187,43 @@ def _ass_events(
     return events
 
 
+def _sentence_events(sentences, start_ms: int, end_ms: int, offset_ms: int) -> list[str]:
+    """只使用 ASR 提供的句级时间，不伪造词时间码。被剪区间与片头副本同样重映射。"""
+    events = []
+    for sentence in sentences:
+        lo, hi = max(start_ms, sentence.start_ms), min(end_ms, sentence.end_ms)
+        caption = _ass_escape(sentence.text).strip()
+        if hi <= lo or not caption:
+            continue
+        # Override the header's no-wrap setting for potentially long, sentence-level text.
+        events.append(
+            f"Dialogue: 0,{_ass_time(lo - start_ms + offset_ms)},"
+            f"{_ass_time(hi - start_ms + offset_ms)},Default,,0,0,0,,{{\\q0}}{caption}"
+        )
+    return events
+
+
 def build_ass(
     words: list[Word], clip_start_ms: int, clip_end_ms: int, *, portrait: bool,
     hook_overlay: dict | None = None, time_offset_ms: int = 0,
     aigc_badge: bool = False, total_dur_ms: int = 0,
+    sentences: tuple[Sentence, ...] = (), canvas_size: tuple[int, int] | None = None,
 ) -> str:
     """逐词高亮 ASS（无剪辑快路径）。time_offset_ms=前置段偏移（P3）。"""
-    events = _ass_events(words, clip_start_ms, clip_end_ms, time_offset_ms)
+    events = (_sentence_events(sentences, clip_start_ms, clip_end_ms, time_offset_ms)
+              if sentences else _ass_events(words, clip_start_ms, clip_end_ms, time_offset_ms))
     if hook_overlay:
         events = _hook_overlay_events(hook_overlay) + events
     if aigc_badge:
         events = events + _aigc_events(total_dur_ms)
-    return _ass_header(portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge) + "\n".join(events) + "\n"
+    return _ass_header(portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge, canvas_size=canvas_size) + "\n".join(events) + "\n"
 
 
 def build_ass_segments(
     segments, words: tuple[Word, ...] | list[Word], *, portrait: bool,
     hook_overlay: dict | None = None, time_offset_ms: int = 0,
     aigc_badge: bool = False, total_dur_ms: int = 0,
+    sentences: tuple[Sentence, ...] = (), canvas_size: tuple[int, int] | None = None,
 ) -> str:
     """段式 ASS（P2-2/P2-3）：每段取段内词，时间按段累计偏移到输出时间轴。
 
@@ -196,12 +235,15 @@ def build_ass_segments(
         events.extend(_hook_overlay_events(hook_overlay))
     acc = time_offset_ms
     for seg in segments:
-        seg_words = [w for w in words if w.end_ms > seg.start_ms and w.start_ms < seg.end_ms]
-        events.extend(_ass_events(seg_words, seg.start_ms, seg.end_ms, acc))
+        if sentences:
+            events.extend(_sentence_events(sentences, seg.start_ms, seg.end_ms, acc))
+        else:
+            seg_words = [w for w in words if w.end_ms > seg.start_ms and w.start_ms < seg.end_ms]
+            events.extend(_ass_events(seg_words, seg.start_ms, seg.end_ms, acc))
         acc += seg.duration_ms
     if aigc_badge:
         events.extend(_aigc_events(total_dur_ms))
-    return _ass_header(portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge) + "\n".join(events) + "\n"
+    return _ass_header(portrait, with_hook=bool(hook_overlay), with_aigc=aigc_badge, canvas_size=canvas_size) + "\n".join(events) + "\n"
 
 
 def _ass_filter_path(path: Path) -> str:
@@ -410,8 +452,12 @@ class FfmpegRenderer:
         clip = plan.clip
 
         # 1) 词边界吸附
-        start_ms, end_ms, snap_meta = snap_to_words(clip.start_ms, clip.end_ms, plan.words)
-        progress(ProgressEvent("rendering", 1, 4, "步", "词边界吸附"))
+        if plan.snap_to_word_boundaries:
+            start_ms, end_ms, snap_meta = snap_to_words(clip.start_ms, clip.end_ms, plan.words)
+        else:
+            start_ms, end_ms = clip.start_ms, clip.end_ms
+            snap_meta = {"snapped": False, "reason": "保留确认的起止时间"}
+        progress(ProgressEvent("rendering", 1, 4, "步", "确认剪辑边界"))
 
         # 剪辑决策（P2-2/P2-3）：cuts/cold_open/flash 任一非空 → 段式路径
         has_edits = bool(plan.cuts or plan.cold_open or plan.flash_forward)
@@ -448,22 +494,30 @@ class FfmpegRenderer:
 
         # 2) ASS：逐词字幕（前置段偏移）+ L1 贴片 + AIGC 显式角标；最后烧录
         ass_path: Path | None = None
-        need_ass = (plan.subtitles and (plan.words or plan.hook_overlay)) or plan.aigc_badge
+        body_words = plan.words if plan.subtitles else ()
+        body_sentences = plan.sentence_captions if plan.subtitles and not body_words else ()
+        portrait_size = _target_portrait_size(plan.platform) if plan.portrait else None
+        has_aigc = bool(plan.hook_audio or prepend_asset)
+        show_badge = bool(plan.aigc_badge or has_aigc)
+        body_events = 0
+        need_ass = bool(body_words or body_sentences or plan.hook_overlay or show_badge)
         if need_ass:
             offset_ms = int(prepend_dur_s * 1000)
-            badge_kwargs = dict(aigc_badge=plan.aigc_badge, total_dur_ms=int(total_dur_s * 1000))
+            badge_kwargs = dict(aigc_badge=show_badge, total_dur_ms=int(total_dur_s * 1000),
+                                sentences=body_sentences, canvas_size=portrait_size)
             if segments is not None:
                 ass_text = build_ass_segments(
-                    segments, plan.words, portrait=plan.portrait,
+                    segments, body_words, portrait=plan.portrait,
                     hook_overlay=plan.hook_overlay, time_offset_ms=offset_ms, **badge_kwargs,
                 )
             else:
-                clip_words = [w for w in plan.words if w.end_ms > start_ms and w.start_ms < end_ms]
+                clip_words = [w for w in body_words if w.end_ms > start_ms and w.start_ms < end_ms]
                 ass_text = build_ass(
                     clip_words, start_ms, end_ms, portrait=plan.portrait,
                     hook_overlay=plan.hook_overlay, time_offset_ms=offset_ms, **badge_kwargs,
                 )
-            if ass_text:
+            body_events = sum(line.startswith("Dialogue: 0,") for line in ass_text.splitlines())
+            if any(line.startswith("Dialogue:") for line in ass_text.splitlines()):
                 ass_path = out.with_name(f"subs_{clip.candidate_id}.ass")
                 ass_path.write_text(ass_text, encoding="utf-8")
         progress(ProgressEvent("rendering", 2, 4, "步", "响度测量"))
@@ -534,9 +588,11 @@ class FfmpegRenderer:
             f",afade=t=out:st={max(0.0, total_dur_s - FADE_S):.3f}:d={FADE_S}"
         )
         vf_parts: list[str] = []
-        if plan.portrait:
-            # v1 中心裁切 9:16（人物取景后续批，回执如实记录模式）
-            vf_parts.append("scale=-2:1920,crop=1080:1920")
+        if portrait_size:
+            pw, ph = portrait_size
+            # 覆盖目标区域再从中心裁切。极窄原片不能仅固定高度，否则宽度不够。
+            vf_parts.append(f"scale={pw}:{ph}:force_original_aspect_ratio=increase,"
+                            f"crop={pw}:{ph},setsar=1")
         if ass_path is not None:
             vf_parts.append(f"ass={_ass_filter_path(ass_path)}")  # 字幕最后烧
         vf_post = ",".join(vf_parts) if vf_parts else "null"
@@ -546,7 +602,6 @@ class FfmpegRenderer:
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k",
         ]
-        has_aigc = bool(plan.hook_audio or prepend_asset)
         if has_aigc:
             # AIGC 元数据标识（显式角标已烧 ASS）
             codec_args += ["-metadata", "comment=AIGC: AI-generated hook content (TTS/B-roll/video)"]
@@ -586,6 +641,10 @@ class FfmpegRenderer:
         out_dur = float(info.get("format", {}).get("duration", 0))
         kinds = {s.get("codec_type") for s in info.get("streams", [])}
         problems: list[str] = []
+        video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
+        dimensions = (video.get("width"), video.get("height"))
+        if portrait_size and dimensions != portrait_size:
+            problems.append(f"成片尺寸 {dimensions} 与目标 {portrait_size} 不符")
         if abs(out_dur - total_dur_s) > 0.25:
             problems.append(f"时长偏差 {out_dur:.2f}s != {total_dur_s:.2f}s")
         if not {"video", "audio"} <= kinds:
@@ -595,6 +654,9 @@ class FfmpegRenderer:
         if problems:
             raise RuntimeError(f"渲染自检不合格: {problems}")
         defects = scan_defects(str(out))
+        if plan.subtitles and body_events == 0:
+            defects.append({"type": "no_dialogue_captions",
+                            "detail": "已请求对白字幕，但本段无可用的字幕时间戳；请确认是否为无对白片段。"})
         progress(ProgressEvent("rendering", 4, 4, "步", "自检通过"))
 
         return ArtifactRef(
@@ -606,7 +668,9 @@ class FfmpegRenderer:
                 "snap": snap_meta,
                 "start_ms": start_ms, "end_ms": end_ms,
                 "loudnorm": {"target": plan.target_lufs, "measured_I": measured["input_i"]},
-                "subtitles": "ass_word_highlight" if ass_path else None,
+                "subtitles": ("ass_sentence" if body_sentences else "ass_word_highlight") if body_events else None,
+                "video_width": dimensions[0], "video_height": dimensions[1],
+                "body_caption_events": body_events,
                 "selfcheck": {
                     "duration_s": round(out_dur, 3),
                     "streams": sorted(kinds),
@@ -634,8 +698,8 @@ class FfmpegRenderer:
                     "hook_video": plan.hook_video,
                     "prepend_dur_s": round(prepend_dur_s, 3) if prepend_asset else None,
                     "prepend_audio": ("source" if prepend_has_audio else "silence") if prepend_asset else None,
-                    "aigc_badge": plan.aigc_badge,
-                    "aigc_labeled": has_aigc and plan.aigc_badge,
+                    "aigc_badge": show_badge,
+                    "aigc_labeled": has_aigc and show_badge,
                 },
             },
         )

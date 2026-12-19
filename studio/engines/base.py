@@ -125,6 +125,8 @@ class RenderPlan:
     broll_image: str | None = None  # L3 生图 → 片头 2s 静帧 B-roll
     hook_video: str | None = None  # L4 生视频 → 片头冷开场（替代原生 cold_open）
     aigc_badge: bool = False  # AI 内容显式角标（全程「AI生成」）
+    sentence_captions: tuple[Sentence, ...] = ()  # 无词级时用真实句级时码，无逐词高亮
+    snap_to_word_boundaries: bool = False  # 已采纳的时间是最终剪点；只有自动选段预览可显式吸附
 
 
 @dataclass(frozen=True)

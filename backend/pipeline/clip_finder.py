@@ -52,6 +52,17 @@ class ClipFinderError(RuntimeError):
     pass
 
 
+class ClipBudgetExceeded(ClipFinderError):
+    """A user budget is a hard stop, not a signal to try a more expensive pipeline."""
+
+    DURATION = "热点附近没有能在选段预算内完整读入的字幕行。请拆分过长的字幕行后重试。"
+    TOKENS = "字幕超过单任务输入预算。请缩短分析范围，或调整输入预算后重试。"
+
+    def __init__(self, message_key: str, detail: str = ""):
+        super().__init__(detail or message_key)
+        self.message_key = message_key
+
+
 @dataclasses.dataclass(frozen=True)
 class WindowSize:
     seconds: float
@@ -227,11 +238,13 @@ def find_clips(srt_entries: list[dict[str, Any]], call, *, threshold: float, met
     if danmaku_events:
         try:
             from ..utils.danmaku_parser import events_per_second
-            candidate = recalled_spans(rows, duration_sec=total,
+            candidate = recalled_spans(rows, duration_sec=max(r['end'] for r in rows),
                                        danmaku_per_second=events_per_second(danmaku_events))
         except Exception as error:  # noqa: BLE001 - 召回失败绝不阻断全量路径
             logger.warning('召回层失败，回退全量路径: %s', error)
             candidate = None
+        if candidate == []:
+            raise ClipBudgetExceeded(ClipBudgetExceeded.DURATION)
         if candidate:
             spans = candidate
             recalled = True
@@ -259,7 +272,7 @@ def find_clips(srt_entries: list[dict[str, Any]], call, *, threshold: float, met
         from ..core import llm_usage
         estimate = llm_usage._estimate(submitted_chars)
         if estimate > budget:
-            raise ClipFinderError(
+            raise ClipBudgetExceeded(ClipBudgetExceeded.TOKENS,
                 f'字幕输入约 {estimate} tokens，超过单任务预算 {budget}'
                 '（设置页「max_llm_input_tokens」或环境变量 AUTOCLIP_MAX_LLM_INPUT_TOKENS）。'
                 '可提高预算、接入弹幕启用召回层缩小输入，或改用本地模型。')

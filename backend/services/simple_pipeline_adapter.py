@@ -394,7 +394,7 @@ class SimplePipelineAdapter:
 
     def _find_clips_in_one_pass(self, srt_path: Path, metadata_dir: Path, platform_min_sec=None, platform_min_label=''):
         """Titled clips from one model pass over the whole transcript, or None to use the legacy steps."""
-        from backend.pipeline.clip_finder import find_clips
+        from backend.pipeline.clip_finder import ClipBudgetExceeded, find_clips
         from backend.pipeline.step3_scoring import resolve_min_score_threshold
         from backend.services.studio.intelligence import text_json
         from backend.utils.text_processor import TextProcessor
@@ -407,6 +407,12 @@ class SimplePipelineAdapter:
                 return find_clips(entries, text_json, threshold=resolve_min_score_threshold(), metadata_dir=metadata_dir,
                                   platform_min_sec=platform_min_sec, platform_min_label=platform_min_label,
                                   danmaku_events=danmaku_events)
+        except ClipBudgetExceeded as error:
+            # Do not silently send a larger transcript to the paid legacy stages.
+            logger.info("选段预算拦截: %s", error)
+            # The two actionable sentences are static i18n keys; actual numeric
+            # costs stay in diagnostics. "validation" is a catalogued local input error.
+            raise PipelineFailure('ANALYZE', error.message_key, code='validation') from error
         except ProjectDeleted:
             raise
         except Exception as error:  # noqa: BLE001 - the legacy steps still work with any model

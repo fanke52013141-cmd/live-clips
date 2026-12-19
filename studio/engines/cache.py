@@ -10,10 +10,12 @@ import json
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from studio.engines.base import Sentence, TranscriptResult, Word
-from studio.models import StudioTranscript
+from studio.models import StudioProject, StudioTranscript
+from studio.models.entities import StudioProjectTranscript
 
 _HEAD_BYTES = 16 * 1024 * 1024
 
@@ -32,6 +34,27 @@ def file_fingerprint(path: str | Path) -> str:
             h.update(chunk)
             remaining -= len(chunk)
     return h.hexdigest()
+
+
+def transcript_fingerprint(path: str | Path) -> str:
+    """Full content digest: equally long recordings can share the first 16 MiB."""
+    with Path(path).open("rb") as f:
+        h = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+        return h.hexdigest()
+
+
+def project_transcript(s: Session, project: StudioProject) -> StudioTranscript | None:
+    binding = s.get(StudioProjectTranscript, project.id)
+    if binding is not None:
+        return s.get(StudioTranscript, binding.transcript_id)
+    # Existing pilots have no binding. Only accept the legacy material's own result;
+    # never guess a transcript from a different material or project.
+    return s.scalar(
+        select(StudioTranscript).where(StudioTranscript.material_id == project.material_id)
+        .order_by(StudioTranscript.created_at.desc(), StudioTranscript.id.desc()).limit(1)
+    )
 
 
 def params_hash(params: dict) -> str:
@@ -94,3 +117,27 @@ class TranscriptCache:
                 )
             )
             s.commit()
+
+    def bind(self, project_id: str, cache_key: str, *, material_id: str | None = None,
+             fresh: TranscriptResult | None = None) -> TranscriptResult | None:
+        """Resolve the canonical revision and pin it to the project in one transaction.
+
+        Two concurrent cold runs may both transcribe, but both use the single winner:
+        a UNIQUE race cannot strand the losing project's transcript or alter the first.
+        """
+        with self._sf.begin() as s:
+            if fresh is not None:
+                if material_id is None:
+                    raise ValueError("fresh transcript requires material_id")
+                words, sentences = _tr_to_rows(fresh)
+                s.execute(sqlite_insert(StudioTranscript).values(
+                    material_id=material_id, cache_key=cache_key, engine=fresh.engine,
+                    model=fresh.model, words=words, sentences=sentences, word_level=fresh.word_level,
+                ).on_conflict_do_nothing(index_elements=["cache_key"]))
+            row = s.scalar(select(StudioTranscript).where(StudioTranscript.cache_key == cache_key))
+            if row is None:
+                return None
+            s.execute(sqlite_insert(StudioProjectTranscript).values(
+                project_id=project_id, transcript_id=row.id,
+            ).on_conflict_do_update(index_elements=["project_id"], set_={"transcript_id": row.id}))
+            return _rows_to_tr(row)

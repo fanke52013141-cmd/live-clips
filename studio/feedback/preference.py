@@ -13,6 +13,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from studio.review_service import current_review_condition
 from studio.models import StudioCandidate
 
 _STOP = {"的", "了", "是", "不", "太", "很", "有点", "这个", "那个", "感觉", "觉得"}
@@ -22,7 +23,7 @@ def preference_summary(
     sf: sessionmaker[Session], *, live_type: str | None = None, limit: int = 500,
 ) -> dict:
     with sf() as s:
-        q = select(StudioCandidate).where(StudioCandidate.layer == "clips1")
+        q = select(StudioCandidate).where(StudioCandidate.layer == "clips1", current_review_condition())
         rows = s.execute(q.order_by(StudioCandidate.created_at.desc()).limit(limit)).scalars().all()
         if live_type:
             from studio.models import StudioProject

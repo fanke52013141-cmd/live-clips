@@ -9,4 +9,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _isolated_model_cache(tmp_path, monkeypatch):
+    # Existing workflow fixtures intentionally consume synthetic providers; never use a host model.
+    monkeypatch.setenv("SLICE_STUDIO_MODE", "demo")
+    monkeypatch.delenv("SLICE_STUDIO_OLLAMA_MODEL", raising=False)
     monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path / "ms-cache-empty"))

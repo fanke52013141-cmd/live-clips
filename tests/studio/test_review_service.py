@@ -126,3 +126,25 @@ def test_transcript_latest_or_none(env):
     assert tr["sentences"] == [{"text": "你好"}] and tr["word_level"] is True
     with pytest.raises(ReviewError):
         get_transcript(sf, "no-project")
+
+def test_concurrent_idempotent_review_and_preserved_history(env):
+    from concurrent.futures import ThreadPoolExecutor
+    from studio.feedback.preference import preference_summary
+
+    sf, (pid, src, _) = env
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids = list(pool.map(lambda _: adopt_candidate(sf, src, user="u"), range(12)))
+    assert len(set(ids)) == 1
+    rejected = reject_candidate(sf, src, user="u", reason="重复")
+    assert reject_candidate(sf, src, user="u", reason="重复") == rejected
+    assert [c["id"] for c in list_candidates(sf, pid, layer="clips1")] == [rejected]
+    assert preference_summary(sf)["by_type"][0]["adopted"] == 0
+    with sf() as s:
+        history = s.scalars(select(StudioCandidate).where(StudioCandidate.parent_id == src)
+                            .order_by(StudioCandidate.created_at)).all()
+        assert [c.adopted for c in history] == [True, False]
+    with pytest.raises(ReviewError, match="过期"):
+        update_clips1(sf, ids[0], user="u", adopted=True)
+    renewed = adopt_candidate(sf, src, user="u", title="新版")
+    assert renewed not in (rejected, ids[0])
+    assert list_candidates(sf, pid, layer="clips1")[0]["title"] == "新版"

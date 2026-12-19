@@ -35,6 +35,7 @@ class WhisperASR:
         self.device = device
         self.compute_type = compute_type
         self._model_factory = model_factory
+        self._weights: Path | None = None
 
     def _model_dir(self, ctx: EngineContext) -> Path:
         return ctx.models_dir / "whisper" / self.model_size
@@ -46,7 +47,8 @@ class WhisperASR:
             import faster_whisper  # noqa: F401
         except ImportError:
             return False, "faster-whisper 未安装"
-        if not self._model_dir(ctx).exists():
+        self._weights = self._model_dir(ctx)
+        if not (self._weights / "model.bin").is_file():
             return False, f"模型未下载: {self._model_dir(ctx)}"
         return True, ""
 
@@ -63,8 +65,10 @@ class WhisperASR:
         else:
             from faster_whisper import WhisperModel
 
+            if not self._weights or not (self._weights / "model.bin").is_file():
+                raise RuntimeError("本地 Whisper 权重不可用，未尝试下载")
             model = WhisperModel(
-                self.model_size,
+                str(self._weights), local_files_only=True,
                 device=self.device,
                 compute_type=self.compute_type,
             )

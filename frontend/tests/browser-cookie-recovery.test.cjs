@@ -242,6 +242,7 @@ test('#481 import review uses the same browser action for source_blocked', () =>
     '../../ui': { Btn: props => { buttons.push(props); return React.createElement('button', null, props.children) } },
     './useWorkspace': { useWorkspace: () => ({ workspace: { analysis: { status: 'failed', error_code: 'source_blocked', error: hint }, plan: null, drafts: [], events: [], jobs: [] }, error: '', refresh() {} }) },
     './api': { studioApi: {}, errorText: String },
+    '../../ui/PipelineSteps': loadTs(path.resolve(studio, '../../ui/PipelineSteps.tsx'), { '../i18n': { t: value => value } }),
     './PlanSummary': { default: () => null },
     './importReadiness': loadTs(path.join(studio, 'importReadiness.ts')),
     './browserCookieRecovery': recovery,

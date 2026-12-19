@@ -76,6 +76,14 @@ class StudioTranscript(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
+class StudioProjectTranscript(Base):
+    """The precise cached ASR revision selected by this project's last transcription."""
+    __tablename__ = "studio_project_transcript"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("studio_project.id"), primary_key=True)
+    transcript_id: Mapped[str] = mapped_column(ForeignKey("studio_transcript.id"), nullable=False)
+
+
 class StudioPrompt(Base):
     __tablename__ = "studio_prompt"
 

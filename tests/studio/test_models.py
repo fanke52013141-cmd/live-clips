@@ -21,6 +21,7 @@ EXPECTED_TABLES = {
     "studio_license",
     "studio_material",
     "studio_transcript",
+    "studio_project_transcript",
     "studio_prompt",
     "studio_project",
     "studio_candidate",

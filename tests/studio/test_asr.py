@@ -35,10 +35,12 @@ def test_bailian_unavailable_without_key(tmp_path, monkeypatch):
     assert "DASHSCOPE_API_KEY" in reason
 
 
-def test_bailian_available_with_key(tmp_path, monkeypatch):
+def test_bailian_key_alone_does_not_enable_unverified_cloud_requests(tmp_path, monkeypatch):
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     ok, reason = BailianASR().available(make_ctx(tmp_path, {"DASHSCOPE_API_KEY": "sk-test"}))
-    assert ok is True and reason == ""
+    assert not ok and "已禁用云请求" in reason
+    with pytest.raises(RuntimeError, match="未发送请求"):
+        BailianASR().transcribe("x.wav", hotwords=[], language="zh", progress=noop_progress)
 
 
 def test_bailian_sentence_level_with_fake_call(tmp_path):

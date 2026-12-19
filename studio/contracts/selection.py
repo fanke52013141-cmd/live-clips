@@ -1,7 +1,7 @@
 """选段输出契约（04 号方案 §7.1，代码级铁律）。
 
 流程：JSON Schema 强校验 → 时间戳越界检查 → 句/词边界吸附（偏移>2s 丢弃）
-→ 时长硬约束 → quote 防幻觉（归一化子串，容错≤2字）→ NMS 去重 → 批内归一评分。
+→ 时长硬约束 → quote 防幻觉（片段内精确原文及时间证据）→ NMS 去重 → 批内归一评分。
 所有丢弃带原因，供任务回执审计。
 """
 from __future__ import annotations
@@ -23,7 +23,6 @@ DURATION_PRESETS: dict[str, tuple[int, int]] = {
 DEFAULT_DURATION = (15_000, 120_000)
 
 MAX_SNAP_OFFSET_MS = 2_000
-MAX_QUOTE_EDITS = 2
 IOU_THRESHOLD = 0.5
 WEAK_THRESHOLD = 60.0
 
@@ -117,28 +116,40 @@ def snap_boundaries(c: dict, tr: TranscriptResult) -> str | None:
     return None
 
 
-def quote_ok(quote: str, full_text_norm: str, max_edits: int = MAX_QUOTE_EDITS) -> bool:
-    """归一化子串匹配；容错≤max_edits 字（滑窗失配计数，防 LLM 编造）。"""
+def quote_ok(quote: str, text_norm: str) -> bool:
+    """引语不是摘要：可忽略空白，不能替换数字、地名或一个短词。"""
+    q = normalize_text(quote)
+    return bool(q) and q in text_norm
+
+
+def quote_evidence(quote: str, tr: TranscriptResult, start: int, end: int) -> dict | None:
+    """Return the timestamped *source* match, never a timestamp proposed by the LLM.
+
+    Prefer words for precise bounds. Some engines omit punctuation in the word
+    track: a fully contained sentence is still valid evidence at sentence precision.
+    Never use a partially intersecting sentence to authenticate an outside quote.
+    """
     q = normalize_text(quote)
     if not q:
-        return False
-    if q in full_text_norm:
-        return True
-    n, m = len(full_text_norm), len(q)
-    if m > n + max_edits:
-        return False
-    for width in range(max(1, m - max_edits), min(n, m + max_edits) + 1):
-        for i in range(n - width + 1):
-            misses = 0
-            for a, b in zip(q, full_text_norm[i : i + width]):
-                if a != b:
-                    misses += 1
-                    if misses > max_edits:
-                        break
-            else:
-                if misses + abs(width - m) <= max_edits:
-                    return True
-    return False
+        return None
+    tracks = []
+    if tr.word_level and tr.words:
+        tracks.append(("word", tr.words))
+    tracks.append(("sentence", tr.sentences))
+    for precision, track in tracks:
+        parts = []
+        owners = []
+        for unit in track:
+            if start <= unit.start_ms < unit.end_ms <= end:
+                part = normalize_text(unit.text)
+                parts.append(part)
+                owners.extend([unit] * len(part))
+        index = "".join(parts).find(q)
+        if index >= 0:
+            return {"start_ms": owners[index].start_ms,
+                    "end_ms": owners[index + len(q) - 1].end_ms,
+                    "precision": precision, "match": "exact"}
+    return None
 
 
 def _iou(a: dict, b: dict) -> float:
@@ -175,7 +186,6 @@ def process_candidates(
     validate_selection_output(out)
     lo, hi = duration_range or DURATION_PRESETS.get(live_type, DEFAULT_DURATION)
     limit = duration_ms if duration_ms is not None else (tr.sentences[-1].end_ms if tr.sentences else 0)
-    full_text = normalize_text("".join(s.text for s in tr.sentences))
 
     kept: list[dict] = []
     discarded: list[dict] = []
@@ -188,8 +198,13 @@ def process_candidates(
             why = snap_boundaries(c, tr)
         if why is None and not (lo <= c["end_ms"] - c["start_ms"] <= hi):
             why = f"时长不符({(c['end_ms'] - c['start_ms']) / 1000:.1f}s, 要求{lo / 1000:.0f}-{hi / 1000:.0f}s)"
-        if why is None and not quote_ok(c["quote"], full_text):
-            why = "quote 非转写原文（防幻觉）"
+        if why is None:
+            evidence = quote_evidence(c["quote"], tr, c["start_ms"], c["end_ms"])
+            if evidence is None:
+                why = "quote 非本片段转写原文（防幻觉）"
+            else:
+                # scores already persists with the candidate; overwrite any model-supplied evidence.
+                c["scores"] = {**c["scores"], "quote_evidence": evidence}
         if why:
             discarded.append({"title": c.get("title"), "reason": why})
         else:

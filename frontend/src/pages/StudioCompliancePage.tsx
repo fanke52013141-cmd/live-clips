@@ -1,11 +1,13 @@
 // 合规与发布页（前端批 F-5）：合规报告 / 留证包 / 平台发布包 / 剪映草稿导出。
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { studioPath, StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
 import {
   Alert, Button, Card, Descriptions, Input, Select, Space, Table, Tag, message,
 } from 'antd'
 import {
   studioApi, fmtMs,
-  type ComplianceReport, type PackReceipt, type PlatformPreset, type StudioProject,
+  type ComplianceReport, type PackReceipt, type PlatformPreset,
 } from '../services/studioApi'
 
 const LICENSE_TAG: Record<string, { color: string; text: string }> = {
@@ -16,9 +18,9 @@ const LICENSE_TAG: Record<string, { color: string; text: string }> = {
   broken_reference: { color: 'red', text: '引用缺失' },
 }
 
-export default function StudioCompliancePage() {
-  const [projects, setProjects] = useState<StudioProject[]>([])
-  const [pid, setPid] = useState('')
+export default function StudioCompliancePage({ pid, projects }: StudioPageProps) {
+  const navigate = useNavigate()
+  const reportVersion = useRef(0)
   const [presets, setPresets] = useState<Record<string, PlatformPreset>>({})
   const [platform, setPlatform] = useState('douyin')
   const [report, setReport] = useState<ComplianceReport | null>(null)
@@ -29,22 +31,26 @@ export default function StudioCompliancePage() {
   const [busy, setBusy] = useState('')
 
   useEffect(() => {
-    studioApi.projects().then(setProjects).catch((e) => message.error(String(e)))
     studioApi.platforms().then(setPresets).catch(() => undefined)
   }, [])
 
-  const loadReport = async (project: string, plat: string) => {
+  const loadReport = useCallback(async (project: string, plat: string) => {
     if (!project) return
+    const request = ++reportVersion.current
     setBusy('report')
-    try { setReport(await studioApi.compliance(project, plat)) }
-    catch (e) { message.error(String(e)) }
-    finally { setBusy('') }
-  }
+    try {
+      const r = await studioApi.compliance(project, plat)
+      if (request === reportVersion.current) setReport(r)
+    } catch (e) { if (request === reportVersion.current) message.error(String(e)) }
+    finally { if (request === reportVersion.current) setBusy('') }
+  }, [])
 
-  const onProject = (v: string) => {
-    setPid(v); setReport(null); setPack(null); setDraftReceipt(null)
-    loadReport(v, platform)
-  }
+  useEffect(() => {
+    setReport(null)
+    void loadReport(pid, platform)
+    return () => { ++reportVersion.current }
+  }, [pid, platform, loadReport])
+  const onProject = (v: string) => navigate(studioPath('compliance', v))
 
   const doEvidence = async () => {
     setBusy('evidence')
@@ -57,6 +63,7 @@ export default function StudioCompliancePage() {
   }
 
   const doPack = async () => {
+    setPack(null)
     setBusy('pack')
     try { setPack(await studioApi.pack(pid, packPlatforms)) }
     catch (e) { message.error(String(e)) }
@@ -74,6 +81,7 @@ export default function StudioCompliancePage() {
 
   return (
     <div style={{ padding: 16, display: 'grid', gap: 16 }}>
+      <StudioStageLinks current="compliance" pid={pid} />
       <Card size="small" title="合规与发布">
         <Space wrap>
           <Select
@@ -82,7 +90,7 @@ export default function StudioCompliancePage() {
           />
           <Select
             style={{ width: 120 }} value={platform}
-            onChange={(v) => { setPlatform(v); loadReport(pid, v) }}
+            onChange={setPlatform}
             options={Object.keys(presets).map((k) => ({ value: k, label: presets[k].name }))}
           />
           <Button disabled={!pid} loading={busy === 'report'} onClick={() => loadReport(pid, platform)}>
@@ -161,15 +169,16 @@ export default function StudioCompliancePage() {
         </Card>
       )}
 
-      <Card size="small" title="平台发布包">
+      <Card size="small" title="平台导出包">
         <Space wrap>
           <Select
-            mode="multiple" style={{ minWidth: 280 }} value={packPlatforms} onChange={setPackPlatforms}
+            mode="multiple" style={{ minWidth: 280 }} value={packPlatforms} disabled={busy === 'pack'}
+            onChange={(v) => { setPackPlatforms(v); setPack(null) }}
             options={Object.keys(presets).map((k) => ({ value: k, label: presets[k].name }))}
           />
           <Button type="primary" disabled={!pid || packPlatforms.length === 0}
             loading={busy === 'pack'} onClick={doPack}>
-            构建发布包
+            构建导出包
           </Button>
           {pack && (
             <Button href={studioApi.artifactFileUrl(pack.artifact_id)} target="_blank">
@@ -177,12 +186,17 @@ export default function StudioCompliancePage() {
             </Button>
           )}
         </Space>
+        {pack && (
+          <Alert type={pack.status === 'ready' && pack.ready_to_publish === true ? 'success' : 'warning'}
+            style={{ marginTop: 8 }} showIcon
+            message={pack.status === 'ready' && pack.ready_to_publish === true
+              ? '导出检查已通过；尚未上传到平台' : '仅供审阅的草稿包，不应对外发布'}
+            description={pack.blocking_reasons?.length ? pack.blocking_reasons.join('；') : undefined} />
+        )}
         {pack?.warnings.map((w, i) => (
           <Alert key={i} type="warning" showIcon style={{ marginTop: 8 }} message={w} />
         ))}
-        {pack && pack.warnings.length === 0 && (
-          <Alert type="success" style={{ marginTop: 8 }} message="无警告：画幅匹配、文案未超限" />
-        )}
+
       </Card>
 
       <Card size="small" title="剪映草稿导出（capcut-mate，Apache-2.0）">

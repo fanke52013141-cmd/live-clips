@@ -369,7 +369,7 @@ const ProjectDetailPage: React.FC = () => {
           </div>
           {isCompleted && clips.length > 0 && (
             <>
-              <Btn onClick={() => navigate(`/studio/review/${currentProject.id}`)}>{t("候选审核台")}</Btn>
+              <Btn onClick={() => navigate('/studio/review?from=autoclip', { state: { suggestedName: currentProject.name } })}>{t("在 SliceStudio 中审核")}</Btn>
               <Btn onClick={() => navigate(`/project/${currentProject.id}/publish`)}>{t("发布")}</Btn>
             </>
           )}

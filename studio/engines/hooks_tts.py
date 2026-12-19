@@ -58,6 +58,8 @@ class TtsHook:
         self._synth = synth
 
     def available(self, ctx: EngineContext) -> tuple[bool, str]:
+        if self._synth is not None:
+            return True, ""  # 显式注入提供者不依赖 edge-tts 或 SAPI
         try:
             import edge_tts  # noqa: F401
             return True, ""

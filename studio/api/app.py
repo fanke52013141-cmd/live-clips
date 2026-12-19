@@ -158,7 +158,7 @@ def create_app(
     # 本地开发 CORS：vite dev server → studio API（仅本机回环来源）
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3000, 5173)],
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -630,7 +630,7 @@ def create_app(
 
     @app.get("/studio/engines")
     def engines():
-        out: dict = {}
+        out: dict = {"mode": settings.mode}
         for stage in ("asr", "diarize", "llm", "hooks", "render"):
             try:
                 res = reg.resolve(stage)

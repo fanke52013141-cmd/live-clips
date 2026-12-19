@@ -7,7 +7,7 @@
    （有创作者字幕就不预取，避免白花一次 ASR），再用 yt-dlp 只拉音频轨
    （几百 MB 的视频 → 几十 MB 的 m4a），转 16 kHz mono wav 后交给现有
    转写服务（本地 Whisper / SenseVoice / 云端百炼均可），产出 `raw/input.srt`。
-2. 生产阶段（run_content → process_project_sync 的 R3 断点）本来就会在
+2. 生产阶段（run_content → process_project_sync 的 字幕复用检查点）本来就会在
    `raw/input.srt` 存在时跳过转写——预取完成即"免费跳过"；未完成时由
    `wait_for_prefetch` 等它收尾，失败则回退到对整段视频的普通转写。
 

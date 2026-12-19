@@ -130,3 +130,78 @@ def test_budget_guard_blocks_before_llm_call(monkeypatch, tmp_path):
     with pytest.raises(clip_finder.ClipFinderError, match='预算'):
         clip_finder.find_clips(_entries(12), call, threshold=0.5, metadata_dir=tmp_path)
     assert sent == []  # 预算拦截发生在任何 LLM 调用之前
+
+
+@pytest.mark.parametrize("time", [0, 600, 995])
+def test_isolated_first_middle_final_burst_is_recalled(time):
+    signal = {time + i: 8 for i in range(5)}
+    rows = [{"start": i, "end": i + 1} for i in range(1000)]
+    spans = recalled_spans(rows, duration_sec=1000, danmaku_per_second=signal)
+    assert any(a <= time and time + 4 <= b for a, b in spans)
+
+
+def test_hotness_not_span_length_and_hard_budget():
+    rows = [{"start": i, "end": i + 1} for i in range(1000)]
+    spans = recalled_spans(rows, duration_sec=1000, danmaku_per_second={0: 100, 400: 12, 900: 5},
+                           top_ratio=0.17)
+    assert any(a == 0 for a, _ in spans)
+    assert any(a <= 400 <= b for a, b in spans)
+    assert sum(rows[b]["end"] - rows[a]["start"] for a, b in spans) <= 170
+
+
+def test_no_complete_row_inside_budget_stops_before_model():
+    # Dense signal is not a license to submit one giant subtitle row to the model.
+    entries = [{"start_time": "00:00:00,000", "end_time": "00:16:40,000", "text": "长行"}]
+    calls = []
+    with pytest.raises(clip_finder.ClipFinderError, match="预算"):
+        clip_finder.find_clips(entries, lambda *args: calls.append(args), threshold=0.5,
+                               danmaku_events=[DanmakuEvent(600)] * 40)
+    assert calls == []
+
+
+def test_delayed_subtitle_timeline_keeps_last_burst():
+    rows = [{"start": i, "end": i + 1} for i in range(900, 1000)]
+    spans = recalled_spans(rows, duration_sec=1000, danmaku_per_second={998: 40})
+    assert any(a <= 98 <= b for a, b in spans)
+
+
+def test_overlapping_subtitles_cannot_hide_long_row_from_budget():
+    rows = [{"start": 0, "end": 450}, {"start": 1, "end": 2}]
+    spans = recalled_spans(rows, duration_sec=500, danmaku_per_second={1: 50}, top_ratio=.1)
+    assert spans == [(1, 1)]
+
+
+def test_dense_chat_in_silent_gap_keeps_no_signal_fallback():
+    rows = [{"start": 0, "end": 8}, {"start": 990, "end": 998}]
+    assert recalled_spans(rows, duration_sec=1000, danmaku_per_second={500: 50}) is None
+
+
+@pytest.mark.parametrize("mode", ["duration", "tokens"])
+def test_real_adapter_budget_failure_is_not_a_retry_in_the_legacy_chain(mode, monkeypatch, tmp_path):
+    from backend.pipeline.failures import PipelineFailure
+    from backend.services.simple_pipeline_adapter import SimplePipelineAdapter
+
+    adapter = SimplePipelineAdapter.__new__(SimplePipelineAdapter)
+    adapter.project_id = "budget-regression-fixture"
+    srt = tmp_path / "input.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:16:40,000\n" + "直播示例" * 100 + "\n", encoding="utf-8")
+    monkeypatch.setattr(adapter, "_danmaku_events_for", lambda _: [DanmakuEvent(600)] * 40 if mode == "duration" else None)
+    monkeypatch.setattr(clip_finder, "_input_token_budget", lambda: 1 if mode == "tokens" else None)
+    calls = []
+    monkeypatch.setattr("backend.services.studio.intelligence.text_json", lambda *a: calls.append(a))
+    with pytest.raises(PipelineFailure, match="预算") as raised:
+        adapter._find_clips_in_one_pass(srt, tmp_path)
+    from backend.core.failure_codes import require_code, user_visible_error
+    from backend.core.failure_attribution import build_attribution
+    from backend.core.sentry_setup import studio_error_code
+    assert require_code(raised.value.code) == studio_error_code(raised.value) == "validation"
+    assert build_attribution(raised.value).attribution_source == "local"
+    message = user_visible_error(raised.value)
+    assert message == (clip_finder.ClipBudgetExceeded.DURATION if mode == "duration" else clip_finder.ClipBudgetExceeded.TOKENS)
+    import json
+    from pathlib import Path
+    lang_dir = Path(__file__).resolve().parents[2] / "frontend/src/i18n/locales"
+    for lang in ("zh", "en", "ja", "ko", "es", "pt", "ru", "fr"):
+        translated = json.loads((lang_dir / (lang + ".json")).read_text(encoding="utf-8"))[message]
+        assert translated and (lang == "zh" or translated != message)
+    assert calls == []

@@ -99,11 +99,10 @@ def test_quote_exact_and_whitespace_normalized():
     assert quote_ok("三十九块九", normalize_text("今 天 三 十 九 块 九 啊"))
 
 
-def test_quote_fuzzy_two_edits():
-    # 1 字差异（九→八）应通过容错
-    assert quote_ok("三十九块八", normalize_text("今天三十九块九啊"))
-    # 2 字差异应通过
-    assert quote_ok("三十八块八", normalize_text("今天三十九块九啊"))
+def test_quote_does_not_substitute_numbers():
+    # Quote text is displayed verbatim; the old fuzzy rule approved an altered price.
+    assert not quote_ok("三十九块八", normalize_text("今天三十九块九啊"))
+    assert not quote_ok("三十八块八", normalize_text("今天三十九块九啊"))
 
 
 def test_quote_fabricated_rejected():
@@ -204,3 +203,30 @@ def test_process_candidates_schema_error_raises():
     tr = make_tr()
     with pytest.raises(ContractError):
         process_candidates({"candidates": [{"bad": 1}]}, tr, live_type="ecommerce")
+
+@pytest.mark.parametrize("quote", ["拍一发三", "石榴", "三十九块八"])
+def test_clip_scope_rejects_other_sentences_invented_short_quotes_and_altered_price(quote):
+    kept, dropped = process_candidates(
+        {"candidates": [cand(start=0, end=5000, quote=quote)]}, make_tr(),
+        live_type="ecommerce", duration_range=(1000, 60_000))
+    assert not kept and "本片段" in dropped[0]["reason"]
+
+
+@pytest.mark.parametrize("word,precision,bounds", [(True, "word", (2000, 4500)),
+                                                 (False, "sentence", (0, 5000))])
+def test_quote_provenance_uses_source_not_model(word, precision, bounds):
+    c = cand(start=0, end=5000, quote="三 十 九 块 九")
+    c["scores"]["quote_evidence"] = {"start_ms": 99999}
+    kept, dropped = process_candidates({"candidates": [c]}, make_tr(word), live_type="ecommerce",
+                                       duration_range=(1000, 60_000))
+    assert not dropped
+    assert kept[0]["scores"]["quote_evidence"] == {
+        "start_ms": bounds[0], "end_ms": bounds[1], "match": "exact", "precision": precision}
+    assert c["scores"]["quote_evidence"] == {"start_ms": 99999}
+
+
+def test_partial_sentence_cannot_prove_words_outside_the_bound():
+    kept, dropped = process_candidates(
+        {"candidates": [cand(start=1500, end=5000, quote="今天价格")]}, make_tr(),
+        live_type="ecommerce", duration_range=(1000, 60_000))
+    assert not kept and "本片段" in dropped[0]["reason"]

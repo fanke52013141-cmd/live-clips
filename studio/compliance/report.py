@@ -104,6 +104,27 @@ def aigc_check(meta: dict) -> dict:
     }
 
 
+def provenance_issue(provenance: object) -> str | None:
+    """A runtime mode label alone is not evidence of actual transcription/selection."""
+    if not isinstance(provenance, dict):
+        return "缺少可核验的选段引擎来源"
+    names = [provenance.get(k) for k in ("asr", "llm")]
+    if (provenance.get("mode") == "demo" or
+            any(isinstance(n, str) and n.lower().startswith("mock") for n in names)):
+        return "使用演示引擎，仅供演示"
+    if provenance.get("mode") != "production" or any(
+            not isinstance(n, str) or not n.strip() for n in names):
+        return "缺少可核验的选段引擎来源"
+    return None
+
+
+def subtitle_delivery_issue(meta: dict) -> str | None:
+    defects = (meta.get("selfcheck") or {}).get("defects") or []
+    if any(isinstance(d, dict) and d.get("type") == "no_dialogue_captions" for d in defects):
+        return "已开启对白字幕但此片段无字幕；请核对转写，或确认无需对白后关闭字幕并重渲染"
+    return None
+
+
 def license_check(
     sf: sessionmaker[Session], material: StudioMaterial, platform: str | None = None,
     today: date | None = None,
@@ -155,7 +176,7 @@ def build_compliance_report(
             select(StudioArtifact).where(
                 StudioArtifact.project_id == project_id,
                 StudioArtifact.kind == "mp4",
-            )
+            ).order_by(StudioArtifact.created_at.desc(), StudioArtifact.id.desc())
         ).scalars().all()
         tr = s.execute(
             select(StudioTask).where(
@@ -163,27 +184,63 @@ def build_compliance_report(
             ).order_by(StudioTask.created_at.desc()).limit(1)
         ).scalar_one_or_none()
         sentences = []
-        from studio.models import StudioTranscript
-        trow = s.execute(
-            select(StudioTranscript)
-            .where(StudioTranscript.material_id == material.id)
-            .order_by(StudioTranscript.created_at.desc()).limit(1)
-        ).scalar_one_or_none()
+        from studio.engines.cache import project_transcript
+        from studio.review_service import current_review_condition
+
+        trow = project_transcript(s, project)
         if trow:
             sentences = trow.sentences
-        adopted = [c for c in candidates if c.layer == "clips1" and c.adopted]
+        adopted = s.scalars(select(StudioCandidate).where(
+            StudioCandidate.project_id == project_id, StudioCandidate.layer == "clips1",
+            StudioCandidate.adopted.is_(True), current_review_condition(),
+        )).all()
         text_hits = []
         for c in adopted:
             text_hits.extend(lint_project_texts(c.title, c.caption, sentences))
         lic = license_check(sf, material, platform)
         per_artifact = []
-        for a in artifacts:
-            meta = a.meta or {}
-            per_artifact.append({
-                "artifact_id": a.id, "candidate_id": a.candidate_id,
-                "transform": transform_score(meta),
-                "aigc": aigc_check(meta),
-            })
+        blockers: list[str] = []
+        if lic["status"] != "ok":
+            blockers.append("授权过期" if lic["status"] == "expired" else lic["note"])
+        sources = {c.id: c for c in candidates}
+        # Historical/superseded renders belong in the audit trail, not in a new decision.
+        considered = set()
+        for c in adopted:
+            src = sources.get(c.parent_id) if c.parent_id else c
+            provenance = (src.scores or {}).get("engine_provenance") if src else None
+            issue = provenance_issue(provenance)
+            if issue:
+                blockers.append(f"{c.id}: {issue}")
+            rows = [a for a in artifacts if a.candidate_id == c.id]
+            if platform:
+                # Match pack: prefer the requested variant, otherwise inspect the newest.
+                chosen = next((a for a in rows if a.platform == platform), None)
+                rows = ([chosen] if chosen else rows[:1])
+            else:
+                # General audit only considers the newest output of each platform.
+                latest = {}
+                for a in rows:
+                    latest.setdefault(a.platform, a)
+                rows = list(latest.values())
+            if not rows:
+                blockers.append(f"{c.id}: 当前审核版本尚未渲染")
+            for a in rows:
+                considered.add(a.id)
+                meta = a.meta or {}
+                aigc = aigc_check(meta)
+                per_artifact.append({"artifact_id": a.id, "candidate_id": a.candidate_id,
+                                     "platform": a.platform, "transform": transform_score(meta),
+                                     "aigc": aigc})
+                if not aigc["ok"]:
+                    blockers.append(f"AIGC 未标识: {a.id}")
+                if meta.get("mock"):
+                    blockers.append(f"{a.id}: 模拟渲染，仅供演示")
+                if issue := subtitle_delivery_issue(meta):
+                    blockers.append(f"{a.id}: {issue}")
+                if not platform and a.platform and lic["status"] == "ok":
+                    scoped = license_check(sf, material, a.platform)
+                    if scoped["status"] != "ok":
+                        blockers.append(f"{a.platform}: {scoped['note']}")
         lineage = [
             {"id": c.id, "layer": c.layer, "parent_id": c.parent_id,
              "created_by": c.created_by, "adopted": c.adopted,
@@ -198,10 +255,8 @@ def build_compliance_report(
             "artifacts": per_artifact,
             "lineage": lineage,
             "analyze_receipt_ref": tr.id if tr else None,
-            "blockers": (
-                (["授权过期"] if lic["status"] == "expired" else [])
-                + [f"AIGC 未标识: {x['artifact_id']}" for x in per_artifact if not x["aigc"]["ok"]]
-            ),
+            "historical_or_other_variant_artifact_ids": [a.id for a in artifacts if a.id not in considered],
+            "blockers": list(dict.fromkeys(blockers)),
         }
         return report
 

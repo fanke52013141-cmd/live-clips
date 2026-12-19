@@ -145,6 +145,9 @@ export interface ComplianceReport {
 }
 
 export interface PackReceipt {
+  status?: 'draft_only' | 'ready'
+  ready_to_publish?: boolean
+  blocking_reasons?: string[]
   platforms: string[]
   clips: number
   zip_path: string
@@ -276,4 +279,12 @@ export const studioApi = {
 export function fmtMs(ms: number): string {
   const s = Math.floor(ms / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+// Use the candidate's recorded analysis, not the last project task or today's runtime profile.
+export function candidateOrigin(c: StudioCandidate): 'demo' | 'verified' | 'unknown' {
+  const p = c.scores?.engine_provenance
+  if (!p || typeof p !== 'object') return 'unknown'
+  const v = p as { mode?: unknown; asr?: unknown; llm?: unknown }
+  if (v.mode === 'demo' || [v.asr, v.llm].some((name) => typeof name === 'string' && name.startsWith('mock'))) return 'demo'
+  return v.mode === 'production' && typeof v.asr === 'string' && typeof v.llm === 'string' ? 'verified' : 'unknown'
 }

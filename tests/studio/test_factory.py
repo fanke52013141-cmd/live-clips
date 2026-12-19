@@ -195,7 +195,8 @@ def test_api_factory(env):
     client = TestClient(create_app(settings, ctx, sf))
     # 闸门
     g = client.post(f"/studio/projects/{pid}/gate")
-    assert g.status_code == 200 and g.json()["auto_pass"]
+    assert g.status_code == 200 and not g.json()["auto_pass"]
+    assert g.json()["hard_reject"]  # fixture lacks rights and engine provenance
     # 泵 dry-run
     p = client.post(f"/studio/projects/{pid}/pump", json={"interval_s": 300, "jitter_s": 0})
     assert p.status_code == 200 and p.json()["dry_run"] is True
