@@ -1,5 +1,5 @@
 // 审核台时间轴面板（R-2/R-3）：源视频预览 + 信号曲线 + 词刻度 + 逐词切点拖拽 + 快捷键。
-// 深色剪辑台：与亮色 AntD 工作台形成功能分区（NLE 语境），等宽字体时间码。
+// 仅媒体监看区域保留暖深色，用高对比时间码与波形，外壳沿用鹅黄。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Space, Tag, message } from 'antd'
 import { StudioCandidate, fmtMs, studioApi } from '../services/studioApi'
@@ -19,6 +19,9 @@ interface Props {
 }
 
 const H = 168
+const TRACK_BG = "#242019"
+const TRACK_WAVE = "#A0927D"
+const TRACK_TIME = "#C0B8A7"
 const COLORS: Record<string, string> = { danmaku: '#22d3ee', loudness: '#f59e0b' }
 const tc = (ms: number) => {
   const s = Math.floor(ms / 1000)
@@ -116,16 +119,16 @@ export default function StudioTimelinePanel({
     const ctx = cv.getContext('2d')
     if (!ctx) return
     ctx.scale(dpr, dpr)
-    ctx.fillStyle = '#14161c'
+    ctx.fillStyle = TRACK_BG
     ctx.fillRect(0, 0, w, H)
 
     // 时间网格
     ctx.font = '10px ui-monospace, Consolas, monospace'
     for (let i = 0; i <= 10; i++) {
       const x = (w * i) / 10
-      ctx.strokeStyle = '#23262e'
+      ctx.strokeStyle = '#4F473A'
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke()
-      ctx.fillStyle = '#6b7280'
+      ctx.fillStyle = TRACK_TIME
       if (i < 10) ctx.fillText(fmtMs((dur * i) / 10), x + 3, 12)
     }
 
@@ -138,7 +141,7 @@ export default function StudioTimelinePanel({
         const inSel = selected && ms >= selStart && ms < selEnd
         const x = (i / n) * w
         const h = Math.max(0.5, waveform[i] * 18)
-        ctx.fillStyle = inSel ? 'rgba(56,189,248,0.55)' : '#2f3542'
+        ctx.fillStyle = inSel ? '#FDE047' : TRACK_WAVE
         ctx.fillRect(x, 34 - h, bw, h * 2)
       }
     }
@@ -181,7 +184,7 @@ export default function StudioTimelinePanel({
       const sel = selected?.id === c.id
       ctx.fillStyle = sel ? 'rgba(253,224,71,0.25)' : 'rgba(59,130,246,0.14)'
       ctx.fillRect(x1, 108, x2 - x1, 30)
-      ctx.strokeStyle = sel ? '#FDE047' : 'rgba(59,130,246,0.45)'
+      ctx.strokeStyle = sel ? '#FDE047' : '#8ABEFF'
       ctx.strokeRect(x1, 108, x2 - x1, 30)
     }
     // clips1 已采纳绿线（142）
@@ -202,7 +205,7 @@ export default function StudioTimelinePanel({
         ctx.fillStyle = active ? '#FDE047' : '#e5e7eb'
         const hw = active ? 7 : 5
         ctx.fillRect(hx - hw / 2, 104, hw, 38)
-        ctx.fillStyle = '#14161c'
+        ctx.fillStyle = TRACK_BG
         ctx.fillRect(hx - 1, 116, 2, 14)
       }
       ctx.fillStyle = '#e5e7eb'
@@ -261,8 +264,11 @@ export default function StudioTimelinePanel({
   // 快捷键：空格播放/I 入点/O 出点/[ ] 切换候选
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
+      const t = e.target
+      // A focused input, button or dialog owns the key; Space must still toggle it.
+      if (t instanceof HTMLElement && (t.isContentEditable ||
+          t.closest('input, textarea, select, button, a, [role="button"], [role="checkbox"], [role="dialog"], [role="combobox"], [contenteditable="true"]'))) return
       if (e.code === 'Space') {
         e.preventDefault()
         const v = videoRef.current
@@ -375,12 +381,12 @@ export default function StudioTimelinePanel({
         }}
         onMouseLeave={() => setHover(null)}
       />
-      <div style={{ display: 'flex', gap: 14, marginTop: 6, fontSize: 11, color: 'var(--ac-sub)' }}>
-        <span><span style={{ color: '#2f3542' }}>▮</span> 音频波形</span>
-        <span><span style={{ color: '#22d3ee' }}>━</span> 弹幕密度</span>
-        <span><span style={{ color: '#f59e0b' }}>━</span> 响度</span>
+      <div className="stitch-timeline-legend">
+        <span><span style={{ color: 'var(--ac-sub)' }}>▮</span> 音频波形</span>
+        <span><span style={{ color: '#0E7490' }}>━</span> 弹幕密度</span>
+        <span><span style={{ color: 'var(--ac-accent)' }}>━</span> 响度</span>
         <span><span style={{ color: '#3b82f6' }}>▮</span> AI 候选</span>
-        <span><span style={{ color: '#34d399' }}>▬</span> 已采纳</span>
+        <span><span style={{ color: 'var(--ac-ok)' }}>▬</span> 已采纳</span>
         <span><span style={{ color: '#ef4444' }}>│</span> 播放头</span>
       </div>
     </div>

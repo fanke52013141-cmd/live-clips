@@ -86,12 +86,21 @@ export function buildSchedule(when: 'now' | 'later', localValue: string, timeZon
   }
 }
 
-export function recordStatusKey(status: string | undefined): string {
+export function recordStatusKey(status: string | undefined) {
   if (status === 'scheduled') return '已排期'
   if (status === 'cancelled') return '已取消'
   if (status === 'failed' || status === 'not_found') return '发布失败'
   if (status === 'completed') return '已发出'
   return '处理中'
+}
+
+/** Same buckets as the record's own status badge; cancellations are not failures. */
+export function countPublishRecords(records: readonly { status?: string }[]) {
+  const counts: Record<ReturnType<typeof recordStatusKey>, number> = {
+    已发出: 0, 已排期: 0, 处理中: 0, 发布失败: 0, 已取消: 0,
+  }
+  for (const { status } of records) counts[recordStatusKey(status)]++
+  return counts
 }
 
 const WEEK_OFFSETS = [0, 2, 4]

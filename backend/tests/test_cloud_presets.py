@@ -1,5 +1,4 @@
 """云端兼容预设：DeepSeek / Kimi / GLM / Grok 还原成 openai + 官方地址。"""
-import sys
 import types
 
 import pytest
@@ -26,9 +25,7 @@ class _FakeOpenAIClient:
 
 @pytest.fixture
 def fake_openai(monkeypatch):
-    module = types.ModuleType("openai")
-    module.OpenAI = _FakeOpenAIClient
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", _FakeOpenAIClient)
     _FakeOpenAIClient.created.clear()
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     for name in ("LLM_PROVIDER", "API_MODEL_NAME", "LLM_MODEL", "API_OPENAI_API_KEY", "OPENAI_API_KEY", "API_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY", "API_INFISTAR_API_KEY", "INFISTAR_API_KEY", "API_API88_API_KEY", "API88_API_KEY"):

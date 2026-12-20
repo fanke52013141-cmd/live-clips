@@ -4,7 +4,7 @@ import React from 'react'
 import LanguageSelect from './LanguageSelect'
 import { Layout, Button } from 'antd'
 import { SettingOutlined, BulbOutlined, MoonOutlined } from '@ant-design/icons'
-import { useNavigate, useLocation } from 'react-router-dom'
+import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useTheme } from '../context/ThemeContext'
 import { UpdateToast, useAppUpdate } from '../desktop/UpdatePrompt'
 import { Icon } from '../ui'
@@ -50,33 +50,36 @@ const Header: React.FC = () => {
         borderBottom: '1px solid var(--ac-line-2)',
       }}
     >
-      {/* Wordmark — Inter 粗体，Krepling 编辑感 */}
-      <div
-        style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', gap: '10px' }}
-        onClick={() => navigate('/')}
-      >
-        <span
-          aria-hidden
-          style={{
-            width: '28px', height: '28px', borderRadius: '4px',
-            background: 'var(--ac-primary)', color: '#18181B', border: '1px solid var(--ac-border-purple)',
-            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: '13px', fontWeight: 700, letterSpacing: '-0.5px',
-          }}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <Link
+          to="/"
+          aria-label={t("返回首页")}
+          className="stitch-header-brand"
+          style={{ display: 'flex', alignItems: 'center', gap: '10px', textDecoration: 'none' }}
         >
-          A
-        </span>
-        <span
-          style={{
-            fontFamily: 'var(--ac-font-sans)',
-            fontSize: '16px',
-            fontWeight: 700,
-            color: 'var(--ac-ink)',
-            letterSpacing: '-0.02em',
-          }}
-        >
-          AutoClip
-        </span>
+          <span
+            aria-hidden
+            style={{
+              width: '28px', height: '28px', borderRadius: '4px',
+              background: 'var(--ac-primary)', color: '#18181B', border: '1px solid var(--ac-border-purple)',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: '13px', fontWeight: 700, letterSpacing: '-0.5px',
+            }}
+          >
+            A
+          </span>
+          <span
+            style={{
+              fontFamily: 'var(--ac-font-sans)',
+              fontSize: '16px',
+              fontWeight: 700,
+              color: 'var(--ac-ink)',
+              letterSpacing: '-0.02em',
+            }}
+          >
+            AutoClip
+          </span>
+        </Link>
         <span className="stitch-header-context">{t(contextLabel)}</span>
       </div>
 

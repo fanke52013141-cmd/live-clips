@@ -52,6 +52,25 @@ def test_filter_keeps_safe_text():
     assert out == "封面生图 provider=gemini model=gemini-2.5-flash-image"
 
 
+@pytest.mark.parametrize("path,expected", [
+    ("/api/v1/health/", "/api/v1/health/"),
+    ("/clip?sig=demo-secret&offset=20", "/clip?sig=[REDACTED]&offset=[REDACTED]"),
+])
+def test_uvicorn_access_logs_format_after_redaction(path, expected):
+    from uvicorn.logging import AccessFormatter
+    from backend.core.log_redaction import RedactingFilter
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1,
+                               '%s - "%s %s HTTP/%s" %d',
+                               ("127.0.0.1:12345", "GET", path, "1.1", 200), None)
+    f = RedactingFilter()
+    assert f.filter(record) and f.filter(record)  # multiple handlers
+    out = AccessFormatter('%(client_addr)s "%(request_line)s" %(status_code)s',
+                          use_colors=False).format(record)
+    assert out == f'127.0.0.1:12345 "GET {expected} HTTP/1.1" 200 OK'
+    assert "demo-secret" not in record.getMessage()
+    assert "demo-secret" not in repr(record.args)
+
+
 _SCRIPT = """
 import importlib, json, logging, sys
 logging.basicConfig(level=logging.INFO, stream=sys.stderr, force=True)

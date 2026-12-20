@@ -1,21 +1,24 @@
 // SliceStudio 候选审核台（P1-6c 核心页）。
 // 理念：AI 出候选（clips0 只读），人工采纳/否决/精修落 clips1，全程可溯源。
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { studioPath, StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
 import {
-  Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message,
+  Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Tag, message,
 } from 'antd'
 import {
   StudioCandidate, StudioTask, candidateOrigin, fmtMs, studioApi,
 } from '../services/studioApi'
 import StudioTimelinePanel from '../components/StudioTimelinePanel'
+import StudioCandidateTable, { type StudioCandidateColumn } from '../features/studio/StudioCandidateTable'
 
 const USER = 'reviewer' // P1 单用户；多用户鉴权随上游 JWT 缝合
 
 type Tracks = Record<string, { bucket_ms: number; series: Record<string, number[]> }>
 
 export default function StudioReviewPage({ pid, projects, refreshProjects }: StudioPageProps) {
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const fromUpstream = !pid && new URLSearchParams(location.search).get('from') === 'autoclip'
@@ -110,6 +113,11 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
   }
 
   const prog = task?.progress
+  const taskMessage = task?.status === 'cancelled' ? t('任务已取消')
+    : task?.status === 'failed' ? t('任务失败')
+    : task?.status === 'done' ? t('任务已完成')
+    : prog ? `${prog.stage ?? task?.stage}: ${prog.done ?? 0}/${prog.total ?? 0} ${prog.unit ?? ''} ${prog.message ?? ''}`
+    : t('任务处理中')
 
   const doCreate = async () => {
     const v = await createForm.validateFields()
@@ -171,20 +179,20 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
     const origin = candidateOrigin(parent ?? candidate)
     return <>{origin === 'demo' && <Tag color="orange">演示</Tag>}{origin === 'unknown' && <Tag>来源未记录</Tag>}{value}</>
   }
-  const cols0 = [
-    { title: '分', dataIndex: 'rank_score', width: 110,
-      render: (v: number | null, c: StudioCandidate) => (
+  const cols0: StudioCandidateColumn[] = [
+    { title: '分', width: 110,
+      render: (c) => (
         <Space size={4}>
-          <span style={{ color: weak(c) ? '#999' : undefined }}>{v ?? '-'}</span>
+          <span style={{ color: weak(c) ? '#999' : undefined }}>{c.rank_score ?? '-'}</span>
           {weak(c) && <Tag color="orange" style={{ fontSize: 10 }}>不建议</Tag>}
         </Space>
       ) },
-    { title: '类型', dataIndex: 'clip_type', width: 70 },
+    { title: '类型', width: 70, render: (c) => c.clip_type },
     { title: '区间', width: 110,
-      render: (_: unknown, c: StudioCandidate) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
-    { title: '标题', dataIndex: 'title', ellipsis: true, render: displayTitle },
-    { title: '理由', dataIndex: 'reason', ellipsis: true },
-    { title: '操作', width: 150, render: (_: unknown, c: StudioCandidate) => (
+      render: (c) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
+    { title: '标题', ellipsis: true, compact: 'heading', render: (c) => displayTitle(c.title, c) },
+    { title: '理由', ellipsis: true, compact: 'wide', render: (c) => c.reason },
+    { title: '操作', width: 150, compact: 'wide', render: (c) => (
       <Space>
         <Button size="small" type="primary" onClick={() => {
           adoptForm.setFieldsValue({ start_ms: c.start_ms, end_ms: c.end_ms, title: c.title })
@@ -198,15 +206,15 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
     ) },
   ]
 
-  const cols1 = [
-    { title: '状态', width: 90, render: (_: unknown, c: StudioCandidate) =>
+  const cols1: StudioCandidateColumn[] = [
+    { title: '状态', width: 90, render: (c) =>
       c.adopted ? <Tag color="green">已采纳</Tag> : <Tag color="red">已否决</Tag> },
     { title: '区间', width: 110,
-      render: (_: unknown, c: StudioCandidate) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
-    { title: '标题', dataIndex: 'title', ellipsis: true, render: displayTitle },
-    { title: '否决理由', dataIndex: 'rejected_reason', ellipsis: true },
-    { title: '操作者', dataIndex: 'created_by', width: 110 },
-    { title: '操作', width: 80, render: (_: unknown, c: StudioCandidate) => (
+      render: (c) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
+    { title: '标题', ellipsis: true, compact: 'heading', render: (c) => displayTitle(c.title, c) },
+    { title: '否决理由', ellipsis: true, compact: 'wide', render: (c) => c.rejected_reason },
+    { title: '操作者', width: 110, render: (c) => c.created_by },
+    { title: '操作', width: 80, compact: 'wide', render: (c) => (
       <Button size="small" onClick={() => {
         editForm.setFieldsValue({
           start_ms: c.start_ms, end_ms: c.end_ms, title: c.title,
@@ -254,12 +262,8 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
       {task && !pendingRun && (
         <Alert
           style={{ marginBottom: 12 }}
-          type={task.status === 'failed' ? 'error' : running ? 'info' : 'success'}
-          message={
-            prog
-              ? `${prog.stage ?? task.stage}: ${prog.done ?? 0}/${prog.total ?? 0} ${prog.unit ?? ''} ${prog.message ?? ''}`
-              : `任务 ${task.status}`
-          }
+          type={task.status === 'failed' ? 'error' : task.status === 'done' ? 'success' : 'info'}
+          message={taskMessage}
           description={
             <>
               {task.error && <div>错误: {task.error}</div>}
@@ -285,15 +289,14 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
       )}
 
       <Card title={`AI 候选 clips0（${clips0.length}）`} size="small" style={{ marginBottom: 12 }}>
-        <Table
-          rowKey="id" size="small" columns={cols0} dataSource={clips0}
-          pagination={false}
+        <StudioCandidateTable
+          columns={cols0} candidates={clips0}
           rowClassName={(c) => (weak(c) ? 'studio-weak-row' : '')}
         />
       </Card>
 
       <Card title={`人工决定 clips1（${clips1.length}）`} size="small">
-        <Table rowKey="id" size="small" columns={cols1} dataSource={clips1} pagination={false} />
+        <StudioCandidateTable columns={cols1} candidates={clips1} />
       </Card>
 
       <Modal title="新建项目（本地素材入库）" open={createOpen} onOk={doCreate}

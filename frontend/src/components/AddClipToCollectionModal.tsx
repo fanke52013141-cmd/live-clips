@@ -4,6 +4,7 @@ import React, { useState, useMemo } from 'react'
 import { Modal, List, Button, Typography, Tag, Input, Space, Empty, Checkbox } from 'antd'
 import { SearchOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import { Clip } from '../store/useProjectStore'
+import { allVisibleClipsSelected, toggleVisibleClips } from './collectionSelection'
 import './AddClipToCollectionModal.css'
 
 const { Text } = Typography
@@ -52,6 +53,9 @@ const AddClipToCollectionModal: React.FC<AddClipToCollectionModalProps> = ({
              content.includes(searchLower)
     })
   }, [availableClips, searchText])
+  const visibleClipIds = useMemo(() => filteredClips.map(clip => clip.id), [filteredClips])
+  const selectedClipSet = useMemo(() => new Set(selectedClipIds), [selectedClipIds])
+  const allSelected = allVisibleClipsSelected(selectedClipSet, visibleClipIds)
 
   const formatDuration = (clip: Clip) => {
     const start = clip.start_time.split(':')
@@ -75,11 +79,7 @@ const AddClipToCollectionModal: React.FC<AddClipToCollectionModalProps> = ({
   }
 
   const handleSelectAll = () => {
-    if (selectedClipIds.length === filteredClips.length) {
-      setSelectedClipIds([])
-    } else {
-      setSelectedClipIds(filteredClips.map(clip => clip.id))
-    }
+    setSelectedClipIds(prev => toggleVisibleClips(prev, visibleClipIds))
   }
 
   const handleConfirm = () => {
@@ -133,7 +133,7 @@ const AddClipToCollectionModal: React.FC<AddClipToCollectionModalProps> = ({
                   size="small"
                   onClick={handleSelectAll}
                 >
-                  {selectedClipIds.length === filteredClips.length ? t("取消全选") : t("全选")}
+                  {allSelected ? t("取消全选") : t("全选")}
                 </Button>
               )}
             </Space>
@@ -146,15 +146,16 @@ const AddClipToCollectionModal: React.FC<AddClipToCollectionModalProps> = ({
             <List
               dataSource={filteredClips}
               renderItem={(clip) => {
-                const isSelected = selectedClipIds.includes(clip.id)
+                const isSelected = selectedClipSet.has(clip.id)
                 return (
                   <List.Item
                     className={`clip-list-item ${isSelected ? 'selected' : ''}`}
                     onClick={() => handleClipToggle(clip.id)}
                   >
                     <div className="clip-item-content">
-                      <div className="clip-checkbox">
-                        <Checkbox 
+                      <div className="clip-checkbox" onClick={event => event.stopPropagation()}>
+                        <Checkbox
+                          aria-label={clip.title || clip.generated_title || t("切片")}
                           checked={isSelected}
                           onChange={() => handleClipToggle(clip.id)}
                         />

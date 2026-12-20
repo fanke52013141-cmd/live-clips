@@ -16,8 +16,8 @@
 .ac-btn { border-radius:8px; font-weight:600; }
 .ac-btn--cta { background:var(--ac-primary); border-color:var(--ac-border-purple); color:#18181B; }
 .ac-btn--cta:hover { background:#FACC15; border-color:var(--ac-border-purple); color:#18181B; opacity:1; }
-.ac-btn:focus-visible,.ac-seg button:focus-visible,.ac-back:focus-visible,.studio-link:focus-visible { outline:2px solid var(--ac-primary); outline-offset:2px; }
-.ac-input:focus-visible,.studio-field input:focus-visible,.studio-field select:focus-visible,.studio-field textarea:focus-visible { border-color:var(--ac-accent); outline:2px solid var(--ac-primary); outline-offset:1px; }
+.ac-btn:focus-visible,.ac-seg button:focus-visible,.ac-back:focus-visible,.studio-link:focus-visible,.ant-btn:focus-visible,.stitch-header-brand:focus-visible { outline:2px solid var(--ac-accent); outline-offset:2px; }
+.ac-input:focus-visible,.studio-field input:focus-visible,.studio-field select:focus-visible,.studio-field textarea:focus-visible { border-color:var(--ac-accent); outline:2px solid var(--ac-accent); outline-offset:1px; }
 .ac-seg { border-radius:8px; border:1px solid var(--ac-line); }
 .ac-seg button { border-radius:6px; }
 .ac-card,.ac-dialog,.studio-edit-panel { border-radius:16px; box-shadow:none; }
@@ -265,7 +265,7 @@ input[type="file"]::file-selector-button:hover { background:var(--ac-line-2); }
 .stitch-publish-heading { flex:1; min-width:0; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .stitch-publish-heading > div { margin-left:auto; }
 .stitch-publish-count { font-size:12px; color:var(--ac-sub); background:var(--ac-line-2); border:1px solid var(--ac-line); border-radius:4px; padding:3px 8px; }
-.stitch-publish-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-top:24px; }
+.stitch-publish-summary { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin-top:24px; }
 .stitch-publish-stat { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:14px; border:1px solid var(--ac-line); border-radius:16px; background:var(--ac-card); color:var(--ac-sub); font-size:12px; }
 .stitch-publish-stat b { font-size:16px; color:var(--ac-ink); }
 .stitch-publish-stat .stitch-publish-stat--ok { color:var(--ac-ok); }
@@ -417,6 +417,8 @@ input[type="file"]::file-selector-button:hover { background:var(--ac-line-2); }
 .stitch-timeline-panel { padding:16px; margin-bottom:20px; border:1px solid var(--ac-line); border-radius:16px; background:var(--ac-card); overflow-x:auto; }
 .stitch-timeline-info { flex:1; min-width:240px; padding:12px; color:var(--ac-ink); background:var(--ac-line-2); border:1px solid var(--ac-line); border-radius:8px; }
 .stitch-timeline-panel canvas { max-width:100%; }
+.stitch-timeline-legend { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:8px; font-size:12px; color:var(--ac-sub); }
+.stitch-timeline-legend > span { white-space:nowrap; }
 .stitch-workbench--review .ant-card-head { background:var(--ac-bg); }
 .stitch-workbench--review .ant-table-tbody .ant-btn-primary:not(:disabled) { background:var(--ac-primary) !important; border-color:var(--ac-border-purple) !important; color:#18181B !important; }
 
@@ -803,3 +805,19 @@ input[type="file"]::file-selector-button:hover { background:var(--ac-line-2); }
 .stitch-error-page-label::before { content:'!'; display:grid; place-items:center; width:32px; height:32px; border-radius:8px; background:color-mix(in srgb,var(--ac-error) 12%,var(--ac-card)); color:var(--ac-error); font:700 18px/1 var(--ac-font-sans); }
 .stitch-error-page-card .stitch-error-page-title { font-size:20px !important; font-weight:700 !important; }
 .stitch-error-page-actions { padding-top:16px; border-top:1px solid var(--ac-line); }
+
+/* Disabled actions use the same restrained surface in pages and AntD portals. */
+.ant-btn:is(:disabled,.ant-btn-disabled,[aria-disabled="true"]),
+.ant-btn:is(:disabled,.ant-btn-disabled,[aria-disabled="true"]):hover,
+.ant-btn:is(:disabled,.ant-btn-disabled,[aria-disabled="true"]):focus {
+  background:var(--ac-line-2) !important;
+  border-color:var(--ac-line) !important;
+  color:var(--ac-muted) !important;
+  box-shadow:none !important;
+  transform:none !important;
+  cursor:not-allowed;
+}
+@media (forced-colors:active) {
+  .ac-btn:focus-visible,.ac-seg button:focus-visible,.ac-back:focus-visible,.studio-link:focus-visible,
+  .ant-btn:focus-visible,.stitch-header-brand:focus-visible,.ac-input:focus-visible { outline-color:Highlight; }
+}

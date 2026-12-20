@@ -281,13 +281,14 @@ def test_auto_start_creates_platform_variants_without_confirmation(client, sourc
     assert state['analysis']['status'] != 'awaiting_confirmation'
 
 
-def test_import_persists_platform_and_branding_contract_without_auto_start(client, source, monkeypatch):
+@pytest.mark.parametrize('review_fields,expected_review', [({}, False), ({'review_before_render': 'true'}, True)])
+def test_import_persists_platform_and_branding_contract_without_auto_start(client, source, monkeypatch, review_fields, expected_review):
     monkeypatch.setattr(jobs, 'executor', Immediate())
     monkeypatch.setattr(intelligence, 'ready', lambda: False)
 
     response = client.post(
         '/studio/import',
-        data={'platforms': 'tiktok', 'brand_outro_enabled': 'false', 'name': 'Platform contract'},
+        data={'platforms': 'tiktok', 'brand_outro_enabled': 'false', 'name': 'Platform contract', **review_fields},
         files={'video': ('source.mp4', source.read_bytes(), 'video/mp4')},
     )
     assert response.status_code == 200, response.text
@@ -298,6 +299,7 @@ def test_import_persists_platform_and_branding_contract_without_auto_start(clien
         'branding': {'outro_enabled': False, 'outro_version': 'v1'},
         'output_captions': True,
         'auto_start': False,
+        'review_before_render': expected_review,
         'portrait_style': 'auto',
         'template': 'classic',
         'requested_template': 'classic',

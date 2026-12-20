@@ -1,6 +1,7 @@
 // 成片审阅台 + 渲染/钩子工坊（前端批 F-3/F-4）。
 // 视频预览 + 平台安全区遮罩 + 剪辑/钩子开关 + L1/L2 文案编辑 + 数字进度轮询。
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { studioPath, StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
 import {
@@ -21,7 +22,33 @@ const DEFAULT_OPTS: RenderOptions = {
   use_gen_hooks: false,
 }
 
+const SCAN_LABELS: Readonly<Record<string, string>> = {
+  black: '黑屏',
+  freeze: '画面冻结',
+  silence: '静音片段',
+  no_dialogue_captions: '对白字幕缺失',
+}
+
+function DefectScan({ defects }: { defects: unknown }) {
+  const { t } = useTranslation()
+  if (defects == null) return <Tag>{t('未检测')}</Tag>
+  if (!Array.isArray(defects)) return <Tag color="orange">{t('检测结果不可读')}</Tag>
+  if (defects.length === 0) return <Tag color="green">{t('未发现缺陷')}</Tag>
+
+  return <Space wrap size={4}>{defects.map((defect, i) => {
+    if (!defect || typeof defect.type !== 'string' || !defect.type.trim()) {
+      return <Tag color="orange" key={i}>{t('检测结果不可读')}</Tag>
+    }
+    if (defect.type === 'scan_failed') return <Tag color="red" key={i}>{t('扫描失败')}</Tag>
+    const label = Object.prototype.hasOwnProperty.call(SCAN_LABELS, defect.type) ? t(SCAN_LABELS[defect.type]) : t('其他检测警告')
+    const text = typeof defect.start_s === 'number' && Number.isFinite(defect.start_s)
+      && defect.start_s >= 0 ? t('{{label}} {{seconds}} 秒', { label, seconds: defect.start_s }) : label
+    return <Tag color="orange" key={i}>{text}</Tag>
+  })}</Space>
+}
+
 export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const [modal, modalContext] = Modal.useModal()
   const mounted = useRef(true)
@@ -226,10 +253,12 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
         </div>
         {renderTask && (
           <div style={{ marginTop: 12 }}>
-            <Tag color={renderTask.status === 'done' ? 'green' : renderTask.status === 'failed' ? 'red' : 'blue'}>
-              {renderTask.status}
+            <Tag color={renderTask.status === 'done' ? 'green' : renderTask.status === 'failed' ? 'red' : renderTask.status === 'cancelled' ? 'default' : 'blue'}>
+              {renderTask.status === 'done' ? t('任务已完成')
+                : renderTask.status === 'failed' ? t('任务失败')
+                : renderTask.status === 'cancelled' ? t('任务已取消') : t('任务处理中')}
             </Tag>
-            {prog && <span>{prog.message}：{prog.done}/{prog.total} {prog.unit}</span>}
+            {renderTask.status === 'running' && prog && <span>{prog.message}：{prog.done}/{prog.total} {prog.unit}</span>}
             {renderTask.error && <Alert type="error" message={renderTask.error} style={{ marginTop: 8 }} />}
             {prog?.degraded?.map((d, i) => (
               <Alert key={i} type="warning" showIcon style={{ marginTop: 4 }}
@@ -407,12 +436,8 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
                     ? `${selected.meta.video_width} × ${selected.meta.video_height}`
                     : selected.meta?.portrait ? '已适配（历史回执未记分辨率）' : '原片比例（历史回执未记分辨率）'}
                 </Descriptions.Item>
-                <Descriptions.Item label="缺陷扫描">
-                  {(selected.meta?.selfcheck?.defects || []).length === 0
-                    ? <Tag color="green">无</Tag>
-                    : (selected.meta?.selfcheck?.defects || []).map((d: any, i: number) => (
-                      <Tag color="orange" key={i}>{d.type} {d.start_s}s</Tag>
-                    ))}
+                <Descriptions.Item label={t('缺陷扫描')}>
+                  <DefectScan defects={selected.meta?.selfcheck?.defects} />
                 </Descriptions.Item>
               </Descriptions>
               <section className="stitch-render-receipt">

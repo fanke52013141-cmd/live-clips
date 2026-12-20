@@ -324,14 +324,11 @@ def is_local_url(url: Optional[str]) -> bool:
 
 
 def make_openai_http_client(base_url: Optional[str]):
-    """本地地址 → 不信任环境 / 系统代理的 httpx.Client；其它返回 None（用 SDK 默认）。"""
+    """Keep local traffic off system proxies using the transport native to the installed SDK."""
     if not is_local_url(base_url):
         return None
-    try:
-        import httpx
-        return httpx.Client(trust_env=False)
-    except Exception:  # noqa: BLE001
-        return None
+    from openai import DefaultHttpxClient
+    return DefaultHttpxClient(trust_env=False, follow_redirects=False)
 
 
 # DeepSeek 思考模式默认开启（effort 为 high），推理 token 按输出计费，单次输出上限 384K。
@@ -468,11 +465,13 @@ def _budget_request_timeout(default_read: float):
     if not clip_job_active():
         return None
     read = clip_job_read_timeout(default_read)
-    try:
-        import httpx
-        return httpx.Timeout(read, connect=min(LLM_CONNECT_TIMEOUT_SEC, read))
-    except ImportError:  # pragma: no cover
-        return read
+    return _sdk_timeout(read)
+
+
+def _sdk_timeout(read: float):
+    # The SDK exports the matching transport type (httpx2 in OpenAI 3.x).
+    from openai import Timeout
+    return Timeout(read, connect=min(LLM_CONNECT_TIMEOUT_SEC, read))
 
 
 # OpenAI 官方的推理型号（o 系列、gpt-5 及以后）不认 max_tokens，返回 400 要求改用
@@ -534,12 +533,10 @@ class OpenAIProvider(LLMProvider):
             self.api_key = api_key
         try:
             import openai
-            client_kwargs = {"api_key": api_key, "max_retries": LLM_SDK_MAX_RETRIES}
-            try:
-                import httpx
-                client_kwargs["timeout"] = httpx.Timeout(LLM_READ_TIMEOUT_SEC, connect=LLM_CONNECT_TIMEOUT_SEC)
-            except ImportError:  # pragma: no cover - httpx ships with openai
-                client_kwargs["timeout"] = LLM_READ_TIMEOUT_SEC
+            client_kwargs = {
+                "api_key": api_key, "max_retries": LLM_SDK_MAX_RETRIES,
+                "timeout": _sdk_timeout(LLM_READ_TIMEOUT_SEC),
+            }
             if self.base_url:
                 client_kwargs["base_url"] = self.base_url
                 http_client = make_openai_http_client(self.base_url)
