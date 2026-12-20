@@ -1,0 +1,53 @@
+/* This list only mounts below 800px. The desktop table keeps its existing styling. */
+.studio-review-candidate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.studio-review-candidate-list > li {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--ac-line);
+  background: var(--ac-card);
+  border-radius: 12px;
+}
+
+.studio-review-candidate-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+  color: var(--ac-ink);
+}
+
+.studio-review-candidate-field { min-width: 0; }
+.studio-review-candidate-field.is-heading,
+.studio-review-candidate-field.is-wide { grid-column: 1 / -1; }
+
+.studio-review-candidate-field dt {
+  margin: 0 0 3px;
+  color: var(--ac-sub);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.studio-review-candidate-field dd {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.studio-review-candidate-field.is-heading dd {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.studio-review-candidate-field dd .ant-space { flex-wrap: wrap; }
+.studio-review-candidate-field dd .ant-btn { min-height: 44px; min-width: 60px; }
+.studio-review-candidate-field dd .ant-btn:focus-visible {
+  outline: 2px solid var(--ac-accent);
+  outline-offset: 2px;
+}

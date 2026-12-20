@@ -87,7 +87,7 @@ function ThemedApp() {
       theme={{
       algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       token: {
-        // Krepling Editorial Minimal tokens — see frontend/DESIGN.md
+        // Creator Pro Goose Yellow tokens — see frontend/STITCH_DESIGN.md
         colorPrimary: isDark ? '#FDE047' : '#854D0E',
         colorText: isDark ? '#ECEAE6' : '#18181B',
         colorTextSecondary: isDark ? '#C4C2BC' : '#52525B',

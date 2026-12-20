@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Btn, Icon, Segmented, StatusDot } from '../ui'
-import { dayKey, focusMonth, platformLabel, readApiDetail, recordInstant, recordStatusKey, recordTone, monthCells } from '../publish/uploadPost'
+import { countPublishRecords, dayKey, focusMonth, platformLabel, readApiDetail, recordInstant, recordStatusKey, recordTone, monthCells } from '../publish/uploadPost'
 import { uploadPostApi, type PublishRecord } from '../publish/uploadPostApi'
 
 function formatWhen(record: PublishRecord): string {
@@ -101,6 +101,8 @@ const PublishListPage: React.FC = () => {
     return grouped
   }, [records])
 
+  const summary = countPublishRecords(records)
+
   return (
     <div className="ac-page stitch-publish-list">
       <header className="stitch-publish-header">
@@ -125,12 +127,18 @@ const PublishListPage: React.FC = () => {
 
       {!loading && !error && records.length > 0 && (
         <div className="stitch-publish-summary">
-          {[
-            { label: t('已发出'), count: records.filter(r => r.status === 'completed').length, tone: 'ok' },
-            { label: t('已排期'), count: records.filter(r => r.status === 'scheduled').length, tone: 'accent' },
-            { label: t('处理中'), count: records.filter(r => recordStatusKey(r.status) === '处理中').length, tone: 'neutral' },
-            { label: `${t('发布失败')} / ${t('已取消')}`, count: records.filter(r => ['failed', 'not_found', 'cancelled'].includes(r.status || '')).length, tone: 'error' },
-          ].map(item => <div key={item.tone} className="stitch-publish-stat"><span>{item.label}</span><b className={`ac-mono stitch-publish-stat--${item.tone}`}>{item.count}</b></div>)}
+          {([
+            { label: '已发出', tone: 'ok' },
+            { label: '已排期', tone: 'accent' },
+            { label: '处理中', tone: 'neutral' },
+            { label: '发布失败', tone: 'error' },
+            { label: '已取消', tone: 'neutral' },
+          ] as const).map(({ label, tone }) => (
+            <div key={label} className="stitch-publish-stat">
+              <span>{t(label)}</span>
+              <b className={`ac-mono stitch-publish-stat--${tone}`}>{summary[label]}</b>
+            </div>
+          ))}
         </div>
       )}
       {loading && <div style={{ marginTop: 28 }}><StatusDot tone="accent" label={t("还在处理中")} /></div>}

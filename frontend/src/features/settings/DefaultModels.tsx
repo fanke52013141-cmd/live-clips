@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '../../i18n'
 import { Icon } from '../../ui'
@@ -146,22 +146,9 @@ export default function DefaultModels({ settings, lists, onChange, transcription
   transcriptionNote?: ReactNode
 }) {
   useTranslation()
-  const [open, setOpen] = useState<PurposeId | null>(null)
-  const root = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const onPointer = (event: PointerEvent) => {
-      if (root.current && !root.current.contains(event.target as Node)) setOpen(null)
-    }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(null) }
-    document.addEventListener('pointerdown', onPointer)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('pointerdown', onPointer)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [])
+  const [open, setOpen] = useState<PurposeId>('analysis')
   return (
-    <div id="ai-defaults" className="ac-default-models" ref={root}>
+    <div id="ai-defaults" className="ac-default-models">
       <h3 className="ac-model-section-title">{t('默认模型')}</h3>
       <div className="ac-purpose-grid">
         {PURPOSE_SLOTS.map(slot => {
@@ -174,7 +161,7 @@ export default function DefaultModels({ settings, lists, onChange, transcription
                 className="ac-purpose-card"
                 aria-expanded={open === slot.id}
                 aria-controls={`ai-defaults-panel-${slot.id}`}
-                onClick={() => setOpen(current => current === slot.id ? null : slot.id)}
+                onClick={() => setOpen(slot.id)}
               >
                 <span className="ac-purpose-title">{t(slot.titleKey)}</span>
                 <span className="ac-purpose-kind">{t(slot.kindKey)}</span>

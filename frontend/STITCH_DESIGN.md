@@ -10,3 +10,11 @@ Source: Stitch project 6871973078383334411. Screen HTML defines covered layouts;
 - Home uses a source and production workbench in two columns. Settings uses left navigation and a wider content column. Collapse columns on narrow screens.
 - Keep feedback and failure states legible; do not invent data or unavailable features. The supplied screens are light; retain dark mode using equivalent surface hierarchy.
 - The Stitch design system requires controls, evidence, source clips, shot ordering and parameter panels to be visible without disclosure controls. Apply this progressively while preserving the existing operations and accessibility.
+
+
+## 交互和状态验收
+
+- 鹅黄用于主要操作及选中底色；浅色键盘焦点用深金边，深色使用亮金边。检测正常才能使用绿色成功状态；未检测、取消、失败和禁用分别呈现，不能靠同色或同一句话表达。
+- 窄窗必须可读候选标题、理由、区间和操作；可以从表格切为卡片，不能让关键信息只存在于零宽列。数字进度、异常触发条件和重试不遮内容。
+- 默认模型直接显示当前用途面板，其他用途保留清晰摘要与切换。保留既有设置和原工作流，不强塞不适用的参数。
+- 浅色是设计稿验收口径。保留应用现有可选深色主题的操作与层级；浅色证据不混入深色路线。主视频监看区可用暖深色，但时间、波形、图例和键盘操作必须可辨。

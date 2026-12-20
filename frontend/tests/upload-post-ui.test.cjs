@@ -15,7 +15,7 @@ function load(rel) {
 }
 
 const {
-  pickPreset, renderPreset, defaultPlatforms, publishDestinations, platformLabel, privateExtra, readApiDetail, buildSchedule, recordStatusKey, recordTone,
+  pickPreset, renderPreset, defaultPlatforms, publishDestinations, platformLabel, privateExtra, readApiDetail, buildSchedule, recordStatusKey, recordTone, countPublishRecords,
   monthCells, upcomingWeekSlots, planWeek, dayKey, localStamp, focusMonth,
 } = load('../src/publish/uploadPost.ts')
 
@@ -156,4 +156,17 @@ test('calendar opens on the next scheduled month', () => {
     { status: 'cancelled', scheduled_date: '2026-11-01T09:00:00' },
   ], now)), { year: 2026, month: 9 })
   assert.deepEqual(plain(focusMonth([], now)), { year: 2026, month: 8 })
+})
+
+test('publish summary counts user cancellations separately from real failures', () => {
+  const summary = countPublishRecords([{ status: 'cancelled' }])
+  assert.equal(summary.发布失败, 0)
+  assert.equal(summary.已取消, 1)
+})
+
+test('publish summary counts every status in the same bucket as its visible badge', () => {
+  const statuses = ['completed', 'scheduled', 'processing', 'pending', undefined, 'failed', 'not_found', 'cancelled']
+  const summary = countPublishRecords(statuses.map(status => ({ status })))
+  assert.deepEqual({ ...summary }, { 已发出: 1, 已排期: 1, 处理中: 3, 发布失败: 2, 已取消: 1 })
+  assert.equal(Object.values(summary).reduce((a, b) => a + b, 0), statuses.length)
 })

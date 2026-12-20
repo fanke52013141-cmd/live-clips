@@ -760,15 +760,15 @@ body { font-family: var(--ac-font-sans) !important; }
 .ant-select-item { color: var(--ac-ink) !important; }
 .ant-select-item:hover { background-color: var(--ac-line-2) !important; }
 .ant-select-item-option-selected { background-color: var(--ac-line-2) !important; color: var(--ac-ink) !important; }
-/* 主按钮统一为墨色（见 DESIGN.md）；蓝色只做强调，不做按钮 */
+/* Shared neutral fallback; Creator Pro overrides in stitch.css. */
 .ant-btn-primary { background-color: var(--ac-cta-bg) !important; border-color: var(--ac-cta-bg) !important; color: var(--ac-cta-fg) !important; box-shadow: none !important; }
 .ant-btn-primary:hover, .ant-btn-primary:focus { background-color: color-mix(in srgb, var(--ac-cta-bg) 86%, #fff) !important; border-color: color-mix(in srgb, var(--ac-cta-bg) 86%, #fff) !important; color: var(--ac-cta-fg) !important; transform: none !important; }
 .ant-btn-default { background-color: var(--ac-card) !important; border-color: var(--ac-line) !important; color: var(--ac-ink) !important; }
 .ant-form-item-label > label { color: var(--ac-ink) !important; }
-/* 分段控件（时间/评分）高亮：墨色，不用蓝 */
+/* Shared segmented-control fallback. */
 .ant-radio-button-wrapper-checked, .ant-radio-button-wrapper-checked:hover { background: var(--ac-cta-bg) !important; border-color: var(--ac-cta-bg) !important; color: var(--ac-cta-fg) !important; }
 .ant-radio-button-wrapper-checked::before { background-color: var(--ac-cta-bg) !important; }
-/* 链接色 = 强调蓝 */
+/* Links use the active design accent. */
 .ant-btn-link { color: var(--ac-accent) !important; }
 /* project cards → calm */
 .project-card { background: var(--ac-card) !important; border: 1px solid var(--ac-line) !important; box-shadow: none !important; }
