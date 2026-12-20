@@ -36,7 +36,8 @@ MAX_SNAP_MS = 200
 CAPTION_BREAK_MS = 350  # 明显停顿分行；不提前显示下一句
 _PUNCT = "，。！？、；：,.!?;:"
 _HIGHLIGHT = r"{\c&H00FFFF&}"  # ASS BGR 黄色
-_NORMAL = r"{\c&HFFFFFF&}"
+_KEYWORD_POP = r"{\fscx118\fscy118\c&H0044FF&\t(0,120,\fscx108\fscy108)}"  # 关键词放大跳色弹跳
+_NORMAL = r"{\c&HFFFFFF&\fscx100\fscy100}"
 
 
 def snap_to_words(
@@ -159,16 +160,29 @@ def _hook_overlay_events(hook_overlay: dict) -> list[str]:
 
 
 def _ass_events(
-    words: list[Word], clip_start_ms: int, clip_end_ms: int, offset_ms: int = 0
+    words: list[Word], clip_start_ms: int, clip_end_ms: int, offset_ms: int = 0,
+    *, highlight_keywords: tuple[str, ...] = (),
 ) -> list[str]:
-    """逐词高亮事件：每词一个事件，显示整行、当前词变色。时间相对切片+offset。"""
+    """逐词高亮事件：每词一个事件，显示整行、当前词变色；命中关键词时放大跳色强调。"""
     events: list[str] = []
+    kw_set = tuple(k.strip() for k in highlight_keywords if k and k.strip())
     for line in group_lines(words):
         line_start = max(line[0].start_ms, clip_start_ms)
         line_end = min(line[-1].end_ms, clip_end_ms)
         if line_end <= line_start:
             continue
         texts = [_ass_escape(w.text) for w in line]
+        line_str = "".join(texts)
+        kw_char_hit = [False] * len(texts)
+        if kw_set:
+            for kw in kw_set:
+                pos = line_str.find(kw)
+                if pos >= 0:
+                    acc = 0
+                    for idx, tk in enumerate(texts):
+                        if acc + len(tk) > pos and acc < pos + len(kw):
+                            kw_char_hit[idx] = True
+                        acc += len(tk)
         for i, w in enumerate(line):
             ev_start = max(w.start_ms, clip_start_ms)
             # 结束于实际词尾；相邻词重叠时截到下一词开始，不把静音误作长词。
@@ -177,9 +191,13 @@ def _ass_events(
                 ev_end = min(ev_end, line[i + 1].start_ms)
             if ev_end <= ev_start:
                 continue
-            marked = "".join(
-                f"{_HIGHLIGHT}{t}{_NORMAL}" if j == i else t for j, t in enumerate(texts)
-            )
+            def _style_word(j: int, t: str) -> str:
+                if j == i:
+                    if kw_char_hit[j]:
+                        return f"{_KEYWORD_POP}{t}{_NORMAL}"
+                    return f"{_HIGHLIGHT}{t}{{\\c&HFFFFFF&}}"
+                return t
+            marked = "".join(_style_word(j, t) for j, t in enumerate(texts))
             events.append(
                 f"Dialogue: 0,{_ass_time(ev_start - clip_start_ms + offset_ms)},"
                 f"{_ass_time(ev_end - clip_start_ms + offset_ms)},Default,,0,0,0,,{marked}"
@@ -208,10 +226,11 @@ def build_ass(
     hook_overlay: dict | None = None, time_offset_ms: int = 0,
     aigc_badge: bool = False, total_dur_ms: int = 0,
     sentences: tuple[Sentence, ...] = (), canvas_size: tuple[int, int] | None = None,
+    highlight_keywords: tuple[str, ...] = (),
 ) -> str:
     """逐词高亮 ASS（无剪辑快路径）。time_offset_ms=前置段偏移（P3）。"""
     events = (_sentence_events(sentences, clip_start_ms, clip_end_ms, time_offset_ms)
-              if sentences else _ass_events(words, clip_start_ms, clip_end_ms, time_offset_ms))
+              if sentences else _ass_events(words, clip_start_ms, clip_end_ms, time_offset_ms, highlight_keywords=highlight_keywords))
     if hook_overlay:
         events = _hook_overlay_events(hook_overlay) + events
     if aigc_badge:
@@ -224,6 +243,7 @@ def build_ass_segments(
     hook_overlay: dict | None = None, time_offset_ms: int = 0,
     aigc_badge: bool = False, total_dur_ms: int = 0,
     sentences: tuple[Sentence, ...] = (), canvas_size: tuple[int, int] | None = None,
+    highlight_keywords: tuple[str, ...] = (),
 ) -> str:
     """段式 ASS（P2-2/P2-3）：每段取段内词，时间按段累计偏移到输出时间轴。
 
@@ -235,11 +255,14 @@ def build_ass_segments(
         events.extend(_hook_overlay_events(hook_overlay))
     acc = time_offset_ms
     for seg in segments:
+        if getattr(seg, "kind", "") == "speedup":
+            acc += seg.duration_ms
+            continue
         if sentences:
             events.extend(_sentence_events(sentences, seg.start_ms, seg.end_ms, acc))
         else:
             seg_words = [w for w in words if w.end_ms > seg.start_ms and w.start_ms < seg.end_ms]
-            events.extend(_ass_events(seg_words, seg.start_ms, seg.end_ms, acc))
+            events.extend(_ass_events(seg_words, seg.start_ms, seg.end_ms, acc, highlight_keywords=highlight_keywords))
         acc += seg.duration_ms
     if aigc_badge:
         events.extend(_aigc_events(total_dur_ms))
@@ -302,40 +325,119 @@ def scan_defects(path: str) -> list[dict]:
     return issues
 
 
-def _video_concat_chain(segments) -> str:
-    """段式视频链：trim+setpts 逐段重置时间戳后 concat（输出顺序=段顺序）。"""
+def _video_concat_chain(
+    segments,
+    *,
+    punch_in_zoom: bool = False,
+    punch_in_scale: float = 1.14,
+    src_size: tuple[int, int] | None = None,
+) -> str:
+    """段式视频链：trim+setpts 逐段重置时间戳（可选跳剪微推镜 1.0x<->1.14x）后 concat。"""
     parts = []
+    zoom_toggle = False
     for i, seg in enumerate(segments):
+        z = 1.0
+        if punch_in_zoom:
+            if seg.kind in ("cold_open", "flash"):
+                z = 1.08
+            else:
+                prev_is_body = i > 0 and segments[i - 1].kind == "body"
+                gap_removed = (seg.start_ms - segments[i - 1].end_ms) if prev_is_body else 0
+                if prev_is_body and gap_removed >= 300:
+                    zoom_toggle = not zoom_toggle
+                z = punch_in_scale if zoom_toggle else 1.0
+        if z > 1.001 and src_size is not None:
+            sw, sh = src_size
+            zoom_f = f",crop=iw/{z:.4f}:ih/{z:.4f},scale={sw}:{sh},setsar=1"
+        elif z > 1.001:
+            zoom_f = f",crop=iw/{z:.4f}:ih/{z:.4f},scale=iw*{z:.4f}:ih*{z:.4f},setsar=1"
+        else:
+            zoom_f = ",setsar=1" if punch_in_zoom else ""
+        spd = float(getattr(seg, "speed", 1.0) or 1.0)
+        pts_expr = f"(PTS-STARTPTS)/{spd:.4f}" if spd > 1.05 else "PTS-STARTPTS"
         parts.append(
             f"[0:v]trim=start={seg.start_ms / 1000:.3f}:end={seg.end_ms / 1000:.3f},"
-            f"setpts=PTS-STARTPTS[v{i}]"
+            f"setpts={pts_expr}{zoom_f}[v{i}]"
         )
     labels = "".join(f"[v{i}]" for i in range(len(segments)))
     parts.append(f"{labels}concat=n={len(segments)}:v=1:a=0[vcat]")
     return ";".join(parts)
 
 
-def _audio_concat_chain(segments, *, with_whoosh: bool = False, total_dur_s: float = 0.0) -> tuple[str, str]:
-    """段式音频链；with_whoosh 时在片头叠 0.5s 粉噪扫频（flash-forward 音效）。"""
+def _audio_concat_chain(
+    segments,
+    *,
+    with_whoosh: bool = False,
+    total_dur_s: float = 0.0,
+    crossfade_ms: int = 0,
+    cold_open_sfx: str | None = None,
+) -> tuple[str, str]:
+    """段式音频链；支持接缝 acrossfade 防爆音、flash whoosh 与暴论前置转场音效。"""
+    fmt = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
     parts = []
     for i, seg in enumerate(segments):
-        parts.append(
-            f"[0:a]atrim=start={seg.start_ms / 1000:.3f}:end={seg.end_ms / 1000:.3f},"
-            f"asetpts=PTS-STARTPTS[a{i}]"
-        )
-    labels = "".join(f"[a{i}]" for i in range(len(segments)))
-    parts.append(f"{labels}concat=n={len(segments)}:v=0:a=1[acat]")
+        spd = float(getattr(seg, "speed", 1.0) or 1.0)
+        if spd > 1.05:
+            out_s = seg.duration_ms / 1000.0
+            parts.append(
+                f"anullsrc=r=44100:cl=stereo,atrim=duration={out_s:.3f},asetpts=PTS-STARTPTS,{fmt}[a{i}]"
+            )
+        else:
+            parts.append(
+                f"[0:a]atrim=start={seg.start_ms / 1000:.3f}:end={seg.end_ms / 1000:.3f},"
+                f"asetpts=PTS-STARTPTS,{fmt}[a{i}]"
+            )
+    # 仅在每段时长都明显大于 crossfade 时启用 acrossfade，避免短段报错
+    cf_s = crossfade_ms / 1000.0
+    use_cf = (
+        cf_s > 0
+        and len(segments) > 1
+        and all(seg.duration_ms > crossfade_ms * 3 for seg in segments)
+    )
+    if use_cf:
+        cur = "a0"
+        for i in range(1, len(segments)):
+            nxt = "acat" if i == len(segments) - 1 else f"acf{i}"
+            parts.append(f"[{cur}][a{i}]acrossfade=d={cf_s:.3f}:c1=tri:c2=tri[{nxt}]")
+            cur = nxt
+    else:
+        labels = "".join(f"[a{i}]" for i in range(len(segments)))
+        parts.append(f"{labels}concat=n={len(segments)}:v=0:a=1[acat]")
     out_label = "acat"
     if with_whoosh:
         n_samples = max(1, int(total_dur_s * 44100))
         parts.append(
             "anoisesrc=color=pink:sample_rate=44100:duration=0.5,"
-            "afade=t=in:d=0.08,afade=t=out:st=0.30:d=0.20,volume=0.6[wh]"
+            "afade=t=in:d=0.08,afade=t=out:st=0.30:d=0.20,volume=0.6,"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={n_samples}[whp]"
         )
-        parts.append(f"[wh]apad=whole_len={n_samples}[whp]")
-        parts.append("[acat]aresample=44100[amain]")
-        parts.append("[amain][whp]amix=inputs=2:duration=first:normalize=0[amixed]")
+        parts.append(f"[{out_label}][whp]amix=inputs=2:duration=first:normalize=0[amixed]")
         out_label = "amixed"
+    # 暴论前置转场音效：在 cold_open 结束切回正文前 0.15s 叠 0.30s whoosh/rewind
+    if cold_open_sfx in ("whoosh", "rewind"):
+        co_end_ms = None
+        acc_ms = 0
+        for seg in segments:
+            acc_ms += seg.duration_ms
+            if seg.kind == "cold_open":
+                co_end_ms = acc_ms
+                break
+        if co_end_ms is not None and co_end_ms >= 200:
+            delay_ms = max(0, co_end_ms - 150)
+            n_samples = max(1, int(total_dur_s * 44100))
+            sfx_src = (
+                "anoisesrc=color=pink:sample_rate=44100:duration=0.30,"
+                "highpass=f=600,lowpass=f=4200,afade=t=in:d=0.06,afade=t=out:st=0.14:d=0.16,volume=0.45"
+                if cold_open_sfx == "whoosh"
+                else "sine=frequency=980:sample_rate=44100:duration=0.26,"
+                "afade=t=in:d=0.04,afade=t=out:st=0.12:d=0.14,volume=0.28"
+            )
+            parts.append(
+                f"{sfx_src},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"adelay={delay_ms}|{delay_ms},apad=whole_len={n_samples}[cosfx]"
+            )
+            parts.append(f"[{out_label}][cosfx]amix=inputs=2:duration=first:normalize=0[acotran]")
+            out_label = "acotran"
     return ";".join(parts), out_label
 
 
@@ -402,36 +504,86 @@ def _probe_video_info(path: str) -> dict:
     return {"width": int(st.get("width", 0)), "height": int(st.get("height", 0)), "fps": fps or 25.0}
 
 
-def _prepend_video_chain(idx: int, asset: str, dur_s: float, info: dict, is_image: bool) -> str:
-    """前置段视频链（P3）：分辨率/帧率/SAR 对齐主视频，concat 才合法。"""
+def _prepend_video_chain(
+    idx: int, asset: str, dur_s: float, info: dict, is_image: bool,
+    *, ken_burns: bool = False, out_label: str = "pre",
+) -> str:
+    """前置/后置视频链：分辨率/帧率/SAR 对齐主视频，生图支持 Ken Burns 缓推运镜。"""
     w, h, fps = info["width"], info["height"], info["fps"]
     align = (
         f"fps={fps:.3f},scale={w}:{h}:force_original_aspect_ratio=decrease,"
         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     )
+    if is_image and ken_burns:
+        frames = max(1, int(round(dur_s * fps)))
+        return (
+            f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+            f"zoompan=z='min(zoom+0.0018,1.12)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps:.3f},"
+            f"trim=duration={dur_s:.3f},setpts=PTS-STARTPTS,setsar=1[{out_label}]"
+        )
     if is_image:
         return (
             f"[{idx}:v]loop=loop=-1:size=1:start=0,trim=duration={dur_s:.3f},"
-            f"setpts=PTS-STARTPTS,{align}[pre]"
+            f"setpts=PTS-STARTPTS,{align}[{out_label}]"
         )
-    return f"[{idx}:v]trim=duration={dur_s:.3f},setpts=PTS-STARTPTS,{align}[pre]"
+    return f"[{idx}:v]trim=duration={dur_s:.3f},setpts=PTS-STARTPTS,{align}[{out_label}]"
 
 
 def _prepend_audio_parts(
     main_label: str, dur_s: float, asset_idx: int | None = None, has_audio: bool = False,
+    *, ken_burns_sfx: bool = False, tag: str = "pre",
 ) -> tuple[list[str], str]:
-    """前置段音频（W-3）：生视频有音轨→原声；无音轨/生图→等长静音。格式对齐后 concat。"""
+    """前置段音频：生视频有音轨→原声；Ken Burns 生图→轻扫频音效不静音；否则等长静音。"""
     fmt = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
     if has_audio and asset_idx is not None:
-        pre = f"[{asset_idx}:a]atrim=duration={dur_s:.3f},asetpts=PTS-STARTPTS,{fmt}[prea]"
+        pre = f"[{asset_idx}:a]atrim=duration={dur_s:.3f},asetpts=PTS-STARTPTS,{fmt}[{tag}a]"
+    elif ken_burns_sfx:
+        pre = (
+            f"anoisesrc=color=pink:sample_rate=44100:duration={dur_s:.3f},"
+            f"lowpass=f=1800,volume=0.14,afade=t=in:d=0.15,afade=t=out:st={max(0.05, dur_s - 0.35):.3f}:d=0.35,"
+            f"{fmt}[{tag}a]"
+        )
     else:
-        pre = f"anullsrc=r=44100:cl=stereo,atrim=duration={dur_s:.3f},asetpts=PTS-STARTPTS,{fmt}[prea]"
+        pre = f"anullsrc=r=44100:cl=stereo,atrim=duration={dur_s:.3f},asetpts=PTS-STARTPTS,{fmt}[{tag}a]"
     parts = [
         pre,
-        f"[{main_label}]{fmt}[amainf]",
-        "[prea][amainf]concat=n=2:v=0:a=1[apre]",
+        f"[{main_label}]{fmt}[amainf_{tag}]",
+        f"[{tag}a][amainf_{tag}]concat=n=2:v=0:a=1[a{tag}]",
     ]
-    return parts, "apre"
+    return parts, f"a{tag}"
+
+
+def _append_audio_parts(
+    main_label: str, dur_s: float, asset_idx: int | None = None, has_audio: bool = False,
+) -> tuple[list[str], str]:
+    """片尾音频拼接（有音轨用原声，无音轨补等长静音）。"""
+    fmt = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    if has_audio and asset_idx is not None:
+        post = f"[{asset_idx}:a]atrim=duration={dur_s:.3f},asetpts=PTS-STARTPTS,{fmt}[posta]"
+    else:
+        post = f"anullsrc=r=44100:cl=stereo,atrim=duration={dur_s:.3f},asetpts=PTS-STARTPTS,{fmt}[posta]"
+    parts = [
+        post,
+        f"[{main_label}]{fmt}[amainf_post]",
+        "[amainf_post][posta]concat=n=2:v=0:a=1[apost]",
+    ]
+    return parts, "apost"
+
+
+def _bgm_duck_parts(
+    main_label: str, bgm_idx: int, bgm_volume: float, total_dur_s: float,
+) -> tuple[list[str], str]:
+    """情绪 BGM + sidechaincompress 侧链闪避：说话时自动压低 BGM，气口/片尾自然顶起。"""
+    fmt = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    parts = [
+        f"[{main_label}]{fmt},asplit=2[sp_main][sp_sc]",
+        f"[{bgm_idx}:a]aloop=loop=-1:size=2e+09,atrim=duration={total_dur_s:.3f},"
+        f"asetpts=PTS-STARTPTS,{fmt},volume={bgm_volume:.3f}[bgm_raw]",
+        "[bgm_raw][sp_sc]sidechaincompress=threshold=0.02:ratio=10:attack=20:release=250[bgm_duck]",
+        "[sp_main][bgm_duck]amix=inputs=2:duration=first:normalize=0[abgm]",
+    ]
+    return parts, "abgm"
 
 
 class FfmpegRenderer:
@@ -459,9 +611,57 @@ class FfmpegRenderer:
             snap_meta = {"snapped": False, "reason": "保留确认的起止时间"}
         progress(ProgressEvent("rendering", 1, 4, "步", "确认剪辑边界"))
 
-        # 剪辑决策（P2-2/P2-3）：cuts/cold_open/flash 任一非空 → 段式路径
-        has_edits = bool(plan.cuts or plan.cold_open or plan.flash_forward)
+        # 极速草稿预览档（-c copy 流复制，1-2 秒出片供核对切点，不烧字幕/滤镜）
+        if plan.render_quality == "draft":
+            dur_s = max(0.1, (end_ms - start_ms) / 1000.0)
+            progress(ProgressEvent("rendering", 2, 4, "步", "草稿快切"))
+            r = _run([
+                "ffmpeg", "-nostdin", "-y",
+                "-ss", f"{start_ms / 1000:.3f}",
+                "-i", plan.source_path,
+                "-t", f"{dur_s:.3f}",
+                "-c", "copy",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart",
+                str(out),
+            ])
+            if r.returncode != 0 or not out.is_file():
+                raise RuntimeError(f"草稿快切失败: {r.stderr[-600:]}")
+            progress(ProgressEvent("rendering", 4, 4, "步", "草稿完成"))
+            probe = _run([
+                "ffprobe", "-v", "error", "-print_format", "json",
+                "-show_format", "-show_streams", str(out),
+            ])
+            info = json.loads(probe.stdout) if probe.returncode == 0 else {}
+            out_dur = float(info.get("format", {}).get("duration", dur_s))
+            video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
+            return ArtifactRef(
+                kind="mp4",
+                file_path=str(out),
+                size_bytes=out.stat().st_size,
+                meta={
+                    "platform": plan.platform,
+                    "render_quality": "draft",
+                    "encoder": "stream_copy",
+                    "encoder_fallback": False,
+                    "portrait": False,
+                    "portrait_mode": None,
+                    "snap": snap_meta,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "subtitles": None,
+                    "video_width": video.get("width"),
+                    "video_height": video.get("height"),
+                    "selfcheck": {"duration_s": round(out_dur, 3), "streams": ["audio", "video"], "defects": [], "draft_note": "预览草稿（关键帧对齐）"},
+                },
+            )
+
+        # 剪辑决策（P2-2/P2-3 + Batch 3）：cuts/cold_open/flash/body_spans/speedup 任一非空 → 段式路径
+        has_edits = bool(
+            plan.cuts or plan.cold_open or plan.flash_forward or plan.body_spans or plan.speedup_spans
+        )
         segments = None
+        cf_applied_s = 0.0
         if has_edits:
             segments = build_segments(
                 start_ms, end_ms,
@@ -469,16 +669,29 @@ class FfmpegRenderer:
                 cold_open=plan.cold_open,
                 cold_open_jumpcut=plan.cold_open_jumpcut,
                 flash_forward=plan.flash_forward,
+                body_spans=plan.body_spans,
+                speedup_spans=plan.speedup_spans,
             )
             dur_s = sum(seg.duration_ms for seg in segments) / 1000
+            if (
+                plan.crossfade_ms > 0
+                and len(segments) > 1
+                and all(seg.duration_ms > plan.crossfade_ms * 3 for seg in segments)
+            ):
+                cf_applied_s = (len(segments) - 1) * (plan.crossfade_ms / 1000.0)
         else:
             dur_s = (end_ms - start_ms) / 1000
 
-        # P3 前置段：L4 生视频冷开场 或 L3 生图 2s B-roll（mock 素材禁入）
+        # P3 前置段：L4 生视频冷开场 / L3 生图 B-roll（mock 素材禁入）+ 自定义片头 + 自定义/动态片尾
         prepend_asset = plan.hook_video or plan.broll_image
         is_image = bool(plan.broll_image) and not plan.hook_video
         prepend_dur_s = 0.0
+        intro_dur_s = 0.0
+        outro_asset = plan.outro_video
+        outro_dur_s = 0.0
         src_info: dict | None = None
+        if prepend_asset or plan.intro_video or outro_asset or plan.dynamic_outro or plan.punch_in_zoom:
+            src_info = _probe_video_info(plan.source_path)
         if prepend_asset:
             pa = Path(prepend_asset)
             if not pa.is_file():
@@ -486,11 +699,43 @@ class FfmpegRenderer:
             with pa.open("rb") as f:
                 if f.read(5) == b"MOCK_":
                     raise RuntimeError("mock 生成素材禁入真实渲染（meta.mock 防线）")
-            src_info = _probe_video_info(plan.source_path)
             prepend_dur_s = BROLL_IMAGE_S if is_image else _probe_duration_s(prepend_asset)
             if prepend_dur_s <= 0:
                 raise RuntimeError(f"生成素材时长非法: {prepend_dur_s}")
-        total_dur_s = dur_s + prepend_dur_s
+        if plan.intro_video:
+            if not Path(plan.intro_video).is_file():
+                raise RuntimeError(f"自定义片头不存在: {plan.intro_video}")
+            intro_dur_s = _probe_duration_s(plan.intro_video)
+            if intro_dur_s <= 0:
+                raise RuntimeError(f"自定义片头时长非法: {intro_dur_s}")
+        # 动态 CTA 片尾（仅当未指定自定义片尾视频时生成）
+        if not outro_asset and plan.dynamic_outro:
+            from studio.engines.brand_kit import generate_dynamic_outro
+
+            outro_path = out.with_name(f"outro_{clip.candidate_id}.mp4")
+            ow = src_info["width"] if src_info else 1920
+            oh = src_info["height"] if src_info else 1080
+            ofps = src_info["fps"] if src_info else 25.0
+            generate_dynamic_outro(
+                outro_path,
+                width=ow,
+                height=oh,
+                fps=ofps,
+                duration_s=float(plan.dynamic_outro.get("duration_s", 2.5)),
+                summary=str(plan.dynamic_outro.get("summary") or clip.title or ""),
+                question=str(plan.dynamic_outro.get("question") or ""),
+                cta=str(plan.dynamic_outro.get("cta") or "点赞收藏，评论区聊聊你的看法"),
+            )
+            outro_asset = str(outro_path)
+        if outro_asset:
+            if not Path(outro_asset).is_file():
+                raise RuntimeError(f"片尾视频不存在: {outro_asset}")
+            outro_dur_s = _probe_duration_s(outro_asset)
+            if outro_dur_s <= 0:
+                raise RuntimeError(f"片尾视频时长非法: {outro_dur_s}")
+
+        bgm_path = plan.bgm_path if (plan.bgm_path and Path(plan.bgm_path).is_file()) else None
+        total_dur_s = max(0.1, dur_s - cf_applied_s) + prepend_dur_s + intro_dur_s + outro_dur_s
 
         # 2) ASS：逐词字幕（前置段偏移）+ L1 贴片 + AIGC 显式角标；最后烧录
         ass_path: Path | None = None
@@ -502,9 +747,10 @@ class FfmpegRenderer:
         body_events = 0
         need_ass = bool(body_words or body_sentences or plan.hook_overlay or show_badge)
         if need_ass:
-            offset_ms = int(prepend_dur_s * 1000)
+            offset_ms = int((prepend_dur_s + intro_dur_s) * 1000)
             badge_kwargs = dict(aigc_badge=show_badge, total_dur_ms=int(total_dur_s * 1000),
-                                sentences=body_sentences, canvas_size=portrait_size)
+                                sentences=body_sentences, canvas_size=portrait_size,
+                                highlight_keywords=plan.highlight_keywords)
             if segments is not None:
                 ass_text = build_ass_segments(
                     segments, body_words, portrait=plan.portrait,
@@ -522,29 +768,59 @@ class FfmpegRenderer:
                 ass_path.write_text(ass_text, encoding="utf-8")
         progress(ProgressEvent("rendering", 2, 4, "步", "响度测量"))
 
-        # 3) 音频链 + 两遍 loudnorm（测量链与成片链一致：whoosh/TTS/前置静音）
+        # 3) 音频链 + 两遍 loudnorm（测量链与成片链一致：whoosh/TTS/片头/片尾/BGM闪避）
         with_whoosh = plan.flash_forward is not None
         tts_dur_s = _probe_duration_s(plan.hook_audio) if plan.hook_audio else 0.0
-        graph_mode = segments is not None or bool(plan.hook_audio) or bool(prepend_asset)
-        # 输入索引：hook_audio=1（如有），前置素材紧随其后；测量链与成片链索引一致
+        graph_mode = (
+            segments is not None
+            or bool(plan.hook_audio)
+            or bool(prepend_asset)
+            or bool(plan.intro_video)
+            or bool(outro_asset)
+            or bool(bgm_path)
+        )
         from studio.media import has_audio_stream
 
-        meas_list: list[str] = [plan.hook_audio] if plan.hook_audio else []
-        prepend_idx = 1 + len(meas_list)
-        extra_inputs: list[str] = list(meas_list)
+        extra_inputs: list[str] = []
+        hook_audio_idx: int | None = None
+        prepend_idx: int | None = None
+        intro_idx: int | None = None
+        outro_idx: int | None = None
+        bgm_idx: int | None = None
+        if plan.hook_audio:
+            hook_audio_idx = 1 + len(extra_inputs)
+            extra_inputs.append(plan.hook_audio)
         if prepend_asset:
+            prepend_idx = 1 + len(extra_inputs)
             extra_inputs.append(prepend_asset)
+        if plan.intro_video:
+            intro_idx = 1 + len(extra_inputs)
+            extra_inputs.append(plan.intro_video)
+        if outro_asset:
+            outro_idx = 1 + len(extra_inputs)
+            extra_inputs.append(outro_asset)
+        if bgm_path:
+            bgm_idx = 1 + len(extra_inputs)
+            extra_inputs.append(bgm_path)
+
         prepend_has_audio = bool(prepend_asset) and not is_image and has_audio_stream(prepend_asset)
-        if prepend_has_audio:
-            meas_list.append(prepend_asset)
-        meas_inputs = tuple(meas_list)
+        intro_has_audio = bool(plan.intro_video) and has_audio_stream(plan.intro_video)
+        outro_has_audio = bool(outro_asset) and has_audio_stream(outro_asset)
 
         if graph_mode:
             if segments is not None:
                 a_chain, a_label = _audio_concat_chain(
-                    segments, with_whoosh=with_whoosh, total_dur_s=dur_s
+                    segments,
+                    with_whoosh=with_whoosh,
+                    total_dur_s=max(0.1, dur_s - cf_applied_s),
+                    crossfade_ms=plan.crossfade_ms,
+                    cold_open_sfx=plan.cold_open_sfx,
                 )
-                v_chain = _video_concat_chain(segments)
+                v_chain = _video_concat_chain(
+                    segments,
+                    punch_in_zoom=plan.punch_in_zoom,
+                    src_size=(src_info["width"], src_info["height"]) if src_info else None,
+                )
             else:
                 a_chain = (
                     f"[0:a]atrim=start={start_ms / 1000:.3f}:end={end_ms / 1000:.3f},"
@@ -555,25 +831,49 @@ class FfmpegRenderer:
                     f"[0:v]trim=start={start_ms / 1000:.3f}:end={end_ms / 1000:.3f},"
                     "setpts=PTS-STARTPTS[vcat]"
                 )
-            if plan.hook_audio:
+            v_label = "vcat"
+            if plan.hook_audio and hook_audio_idx is not None:
                 hook_parts, a_label = _hook_audio_parts(
-                    a_label, plan.hook_duck, tts_dur_s, dur_s, input_idx=1
+                    a_label, plan.hook_duck, tts_dur_s, max(0.1, dur_s - cf_applied_s), input_idx=hook_audio_idx
                 )
                 a_chain += ";" + ";".join(hook_parts)
-            if prepend_asset:
+            if prepend_asset and prepend_idx is not None:
                 pre_parts, a_label = _prepend_audio_parts(
-                    a_label, prepend_dur_s, prepend_idx, prepend_has_audio
+                    a_label, prepend_dur_s, prepend_idx, prepend_has_audio,
+                    ken_burns_sfx=bool(is_image and plan.ken_burns_broll), tag="pre",
                 )
                 a_chain += ";" + ";".join(pre_parts)
                 v_chain += ";" + _prepend_video_chain(
-                    prepend_idx, prepend_asset, prepend_dur_s, src_info, is_image
+                    prepend_idx, prepend_asset, prepend_dur_s, src_info, is_image,
+                    ken_burns=bool(is_image and plan.ken_burns_broll), out_label="pre",
                 )
-                v_chain += ";[vcat]setsar=1[vmain];[pre][vmain]concat=n=2:v=1:a=0[vpre]"
+                v_chain += f";[{v_label}]setsar=1[vmain_pre];[pre][vmain_pre]concat=n=2:v=1:a=0[vpre]"
                 v_label = "vpre"
-            else:
-                v_label = "vcat"
+            if plan.intro_video and intro_idx is not None:
+                in_parts, a_label = _prepend_audio_parts(
+                    a_label, intro_dur_s, intro_idx, intro_has_audio, tag="intro",
+                )
+                a_chain += ";" + ";".join(in_parts)
+                v_chain += ";" + _prepend_video_chain(
+                    intro_idx, plan.intro_video, intro_dur_s, src_info, False, out_label="vintro_seg",
+                )
+                v_chain += f";[{v_label}]setsar=1[vmain_in];[vintro_seg][vmain_in]concat=n=2:v=1:a=0[vwith_in]"
+                v_label = "vwith_in"
+            if outro_asset and outro_idx is not None:
+                out_parts, a_label = _append_audio_parts(
+                    a_label, outro_dur_s, outro_idx, outro_has_audio,
+                )
+                a_chain += ";" + ";".join(out_parts)
+                v_chain += ";" + _prepend_video_chain(
+                    outro_idx, outro_asset, outro_dur_s, src_info, False, out_label="voutro_seg",
+                )
+                v_chain += f";[{v_label}]setsar=1[vmain_out];[vmain_out][voutro_seg]concat=n=2:v=1:a=0[vwith_out]"
+                v_label = "vwith_out"
+            if bgm_path and bgm_idx is not None:
+                bgm_parts, a_label = _bgm_duck_parts(a_label, bgm_idx, plan.bgm_volume, total_dur_s)
+                a_chain += ";" + ";".join(bgm_parts)
             measured = measure_loudness_graph(
-                plan.source_path, a_chain, a_label, plan.target_lufs, meas_inputs
+                plan.source_path, a_chain, a_label, plan.target_lufs, tuple(extra_inputs)
             )
         else:
             a_chain = v_chain = ""
@@ -588,49 +888,76 @@ class FfmpegRenderer:
             f",afade=t=out:st={max(0.0, total_dur_s - FADE_S):.3f}:d={FADE_S}"
         )
         vf_parts: list[str] = []
+        portrait_mode: str | None = None
+        framing_meta: dict | None = None
         if portrait_size:
             pw, ph = portrait_size
-            # 覆盖目标区域再从中心裁切。极窄原片不能仅固定高度，否则宽度不够。
-            vf_parts.append(f"scale={pw}:{ph}:force_original_aspect_ratio=increase,"
-                            f"crop={pw}:{ph},setsar=1")
+            face_cx: float | None = None
+            if plan.framing_mode == "smart_face":
+                from studio.engines.framing_adapter import portrait_crop_filter, sample_face_center_x
+
+                face_cx, framing_meta = sample_face_center_x(
+                    plan.source_path, start_ms / 1000.0, end_ms / 1000.0
+                )
+                portrait_mode = framing_meta["mode"]
+                vf_parts.append(portrait_crop_filter(pw, ph, face_cx))
+            else:
+                portrait_mode = "center_crop_v1"
+                vf_parts.append(f"scale={pw}:{ph}:force_original_aspect_ratio=increase,"
+                                f"crop={pw}:{ph},setsar=1")
         if ass_path is not None:
             vf_parts.append(f"ass={_ass_filter_path(ass_path)}")  # 字幕最后烧
         vf_post = ",".join(vf_parts) if vf_parts else "null"
         progress(ProgressEvent("rendering", 3, 4, "步", "切割+归一+烧字幕"))
 
-        codec_args = [
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
-        ]
-        if has_aigc:
-            # AIGC 元数据标识（显式角标已烧 ASS）
-            codec_args += ["-metadata", "comment=AIGC: AI-generated hook content (TTS/B-roll/video)"]
-        if graph_mode:
-            graph = (
-                v_chain + ";" + a_chain
-                + f";[{v_label}]{vf_post}[vout];[{a_label}]{af_post}[aout]"
-            )
-            args = ["ffmpeg", "-nostdin", "-y", "-i", plan.source_path]
-            for p in extra_inputs:
-                args += ["-i", p]
-            args += [
-                "-filter_complex", graph,
-                "-map", "[vout]", "-map", "[aout]",
-                *codec_args, str(out),
+        from studio.engines.encoder_probe import SOFTWARE, choose_encoder, mark_broken, video_codec_args
+
+        chosen_encoder = choose_encoder()
+        encoder_fallback = False
+
+        def _build_encode_cmd(enc: str, trim_start_s: float | None = None, trim_end_s: float | None = None) -> list[str]:
+            c_args = [
+                *video_codec_args(enc),
+                "-vsync", "cfr",
+                "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart+negative_cts_offsets",
             ]
-        else:
-            args = [
+            if has_aigc:
+                c_args += ["-metadata", "comment=AIGC: AI-generated hook content (TTS/B-roll/video)"]
+            if graph_mode:
+                graph = (
+                    v_chain + ";" + a_chain
+                    + f";[{v_label}]{vf_post}[vout];[{a_label}]aresample=async=1,{af_post}[aout]"
+                )
+                cmd = ["ffmpeg", "-nostdin", "-y", "-i", plan.source_path]
+                for ep in extra_inputs:
+                    cmd += ["-i", ep]
+                cmd += [
+                    "-filter_complex", graph,
+                    "-map", "[vout]", "-map", "[aout]",
+                    *c_args, str(out),
+                ]
+                return cmd
+            s_val = start_ms / 1000 if trim_start_s is None else trim_start_s
+            e_val = end_ms / 1000 if trim_end_s is None else trim_end_s
+            return [
                 "ffmpeg", "-nostdin", "-y",
-                "-ss", f"{start_ms / 1000:.3f}", "-to", f"{end_ms / 1000:.3f}",
+                "-ss", f"{s_val:.3f}", "-to", f"{e_val:.3f}",
                 "-i", plan.source_path,
-                "-vf", vf_post, "-af", af_post,
-                *codec_args, str(out),
+                "-vf", vf_post, "-af", f"aresample=async=1,{af_post}",
+                *c_args, str(out),
             ]
-        r = _run(args)
+
+        r = _run(_build_encode_cmd(chosen_encoder))
+        if (r.returncode != 0 or not out.is_file()) and chosen_encoder != SOFTWARE:
+            mark_broken(chosen_encoder)
+            chosen_encoder = SOFTWARE
+            encoder_fallback = True
+            r = _run(_build_encode_cmd(SOFTWARE))
         if r.returncode != 0 or not out.is_file():
             raise RuntimeError(f"渲染失败: {r.stderr[-800:]}")
 
-        # 4) 自检：时长/流/非空
+        # 4) 自检：时长/流/非空 + 首尾黑帧/超长静音缺陷自愈
         probe = _run([
             "ffprobe", "-v", "error", "-print_format", "json",
             "-show_format", "-show_streams", str(out),
@@ -654,6 +981,35 @@ class FfmpegRenderer:
         if problems:
             raise RuntimeError(f"渲染自检不合格: {problems}")
         defects = scan_defects(str(out))
+        self_heal_meta: dict | None = None
+        if plan.self_heal and not graph_mode and total_dur_s > 3.0 and defects:
+            has_lead_black = any(d.get("type") == "black" and float(d.get("start_s") or 0) < 0.2 for d in defects)
+            has_tail_silence = any(
+                d.get("type") == "silence"
+                and d.get("end_s") is not None
+                and float(d["end_s"]) >= out_dur - 0.25
+                for d in defects
+            )
+            if has_lead_black or has_tail_silence:
+                ns = start_ms / 1000 + (0.3 if has_lead_black else 0.0)
+                ne = end_ms / 1000 - (0.3 if has_tail_silence else 0.0)
+                if ne - ns >= 1.5:
+                    hr = _run(_build_encode_cmd(chosen_encoder, ns, ne))
+                    if hr.returncode == 0 and out.is_file():
+                        defects = scan_defects(str(out))
+                        hp = _run([
+                            "ffprobe", "-v", "error", "-print_format", "json",
+                            "-show_format", str(out),
+                        ])
+                        if hp.returncode == 0:
+                            out_dur = float(json.loads(hp.stdout).get("format", {}).get("duration", out_dur))
+                        self_heal_meta = {
+                            "triggered": True,
+                            "lead_black": has_lead_black,
+                            "tail_silence": has_tail_silence,
+                            "trimmed_start_s": round(ns, 3),
+                            "trimmed_end_s": round(ne, 3),
+                        }
         if plan.subtitles and body_events == 0:
             defects.append({"type": "no_dialogue_captions",
                             "detail": "已请求对白字幕，但本段无可用的字幕时间戳；请确认是否为无对白片段。"})
@@ -663,8 +1019,12 @@ class FfmpegRenderer:
             kind="mp4", file_path=str(out), size_bytes=out.stat().st_size,
             meta={
                 "platform": plan.platform,
+                "render_quality": "final",
+                "encoder": chosen_encoder,
+                "encoder_fallback": encoder_fallback,
                 "portrait": plan.portrait,
-                "portrait_mode": "center_crop_v1" if plan.portrait else None,
+                "portrait_mode": portrait_mode,
+                "framing": framing_meta,
                 "snap": snap_meta,
                 "start_ms": start_ms, "end_ms": end_ms,
                 "loudnorm": {"target": plan.target_lufs, "measured_I": measured["input_i"]},
@@ -675,6 +1035,7 @@ class FfmpegRenderer:
                     "duration_s": round(out_dur, 3),
                     "streams": sorted(kinds),
                     "defects": defects,
+                    "self_heal": self_heal_meta,
                 },
                 # 剪辑决策回执（P2-2/P2-3）：每一刀可审计
                 "editlist": {
@@ -685,8 +1046,20 @@ class FfmpegRenderer:
                     "cuts": [{"start_ms": s, "end_ms": e} for s, e in plan.cuts],
                     "cold_open": plan.cold_open,
                     "cold_open_jumpcut": plan.cold_open_jumpcut if plan.cold_open else None,
+                    "cold_open_sfx": plan.cold_open_sfx if plan.cold_open else None,
                     "flash_forward": plan.flash_forward,
                     "whoosh": with_whoosh if segments is not None else False,
+                    "punch_in_zoom": plan.punch_in_zoom,
+                    "crossfade_ms": plan.crossfade_ms if cf_applied_s > 0 else 0,
+                },
+                "branding": {
+                    "intro_video": plan.intro_video,
+                    "intro_dur_s": round(intro_dur_s, 3) if plan.intro_video else None,
+                    "outro_video": outro_asset,
+                    "outro_dur_s": round(outro_dur_s, 3) if outro_asset else None,
+                    "dynamic_outro": bool(plan.dynamic_outro and not plan.outro_video),
+                    "bgm_path": bgm_path,
+                    "bgm_ducking": bool(bgm_path),
                 },
                 # 制作钩子回执（P2-4/P2-5/P3）
                 "hooks": {

@@ -86,6 +86,19 @@ class DraftBody(BaseModel):
     portrait: bool = True
 
 
+class LocalDraftBody(BaseModel):
+    out_dir: str | None = None  # 默认写入 data_dir/projects/{pid}/jianying_drafts
+    portrait: bool = True
+
+
+class LlmConfigBody(BaseModel):
+    provider: str = "openai_compat"  # openai_compat | ollama_local
+    base_url: str | None = None
+    model: str = ""
+    api_key: str | None = None
+    clear_api_key: bool = False
+
+
 class PackBody(BaseModel):
     platforms: list[str] = ["douyin"]
 
@@ -146,6 +159,23 @@ class RenderBody(BaseModel):
     l2_rank_threshold: float = 80.0
     use_gen_hooks: bool = False     # P3：接入已生成素材（mock 禁入真实渲染）
     gen_asset_ids: list[str] | None = None  # 显式勾选接入的素材；None=自动取最新非 mock
+    # 深度优化：节奏/微推镜/转场/自定义与动态片头片尾/情绪 BGM 闪避/智能人脸取景
+    pacing: str | None = None       # natural | tight | aggressive
+    rough_cut: bool = False         # LLM 文本级废话精剪
+    framing_mode: str = "center"    # center | smart_face
+    punch_in_zoom: bool = False     # 跳剪微推镜（1.0x <-> 1.14x）
+    crossfade_ms: int = 0           # 接缝微交叉淡化（建议 18ms）
+    cold_open_sfx: str | None = None  # whoosh | rewind | None
+    intro_video: str | None = None  # 自定义片头 MP4
+    outro_video: str | None = None  # 自定义片尾 MP4
+    dynamic_outro: bool = False     # 动态生成 CTA 片尾卡
+    outro_cta_text: str = "点赞收藏，评论区聊聊你的看法"
+    bgm_path: str | None = None     # 指定 BGM 文件
+    bgm_dir: str | None = None      # 按 mood 自动选曲目录
+    bgm_volume: float = 0.14
+    ken_burns_broll: bool = False   # L3 生图启用 Ken Burns 缓推运镜 + 轻音效
+    render_quality: str = "final"   # final | draft（draft=流复制秒级预览）
+    self_heal: bool = True          # 首尾黑帧/静音缺陷自动微调重渲一次
 
 
 def create_app(
@@ -162,6 +192,9 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    from studio.llm_config import apply_llm_config_to_env
+
+    apply_llm_config_to_env(settings.data_dir, ctx.env)
     reg = registry or EngineRegistry(settings, ctx)
     running: dict[str, threading.Event] = {}
     lock = threading.Lock()
@@ -396,6 +429,14 @@ def create_app(
                     l1_overlay=body.l1_overlay, l2_tts=body.l2_tts,
                     l2_rank_threshold=body.l2_rank_threshold,
                     use_gen_hooks=body.use_gen_hooks, gen_asset_ids=body.gen_asset_ids,
+                    pacing=body.pacing, rough_cut=body.rough_cut,
+                    framing_mode=body.framing_mode, punch_in_zoom=body.punch_in_zoom,
+                    crossfade_ms=body.crossfade_ms, cold_open_sfx=body.cold_open_sfx,
+                    intro_video=body.intro_video, outro_video=body.outro_video,
+                    dynamic_outro=body.dynamic_outro, outro_cta_text=body.outro_cta_text,
+                    bgm_path=body.bgm_path, bgm_dir=body.bgm_dir, bgm_volume=body.bgm_volume,
+                    ken_burns_broll=body.ken_burns_broll,
+                    render_quality=body.render_quality, self_heal=body.self_heal,
                     cancel=cancel,
                 )
             except ValueError as e:
@@ -444,6 +485,23 @@ def create_app(
         except DraftError as e:
             code = 502 if "不可达" in str(e) else 400
             raise HTTPException(status_code=code, detail=str(e))
+
+    @app.post("/studio/projects/{pid}/draft/local")
+    def export_project_draft_local(pid: str, body: LocalDraftBody):
+        from pathlib import Path
+
+        from studio.export.capcut_mate import DraftError
+        from studio.export.jianying_local import export_project_local_jianying
+
+        out_root = (
+            Path(body.out_dir)
+            if body.out_dir
+            else settings.data_dir / "projects" / pid / "jianying_drafts"
+        )
+        try:
+            return export_project_local_jianying(sf, pid, out_root, portrait=body.portrait)
+        except DraftError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     # ---------- 合规与发布（P2-7/P2-8） ----------
 
@@ -625,6 +683,77 @@ def create_app(
             return {"deleted": True}
         except PromptError as e:
             raise _bad_request(e)
+
+    # ---------- 模型配置（云端 OpenAI 兼容 Chat API / 本地 Ollama） ----------
+
+    @app.get("/studio/settings/llm")
+    def get_llm_settings():
+        from studio.llm_config import load_llm_config, public_llm_config
+
+        return public_llm_config(load_llm_config(settings.data_dir))
+
+    @app.post("/studio/settings/llm")
+    def post_llm_settings(body: LlmConfigBody):
+        from studio.llm_config import apply_llm_config_to_env, save_llm_config
+
+        try:
+            saved = save_llm_config(
+                settings.data_dir,
+                provider=body.provider,
+                model=body.model,
+                base_url=body.base_url,
+                api_key=body.api_key,
+                clear_api_key=body.clear_api_key,
+            )
+        except ValueError as e:
+            raise _bad_request(e)
+        apply_llm_config_to_env(settings.data_dir, ctx.env)
+        return saved
+
+    @app.post("/studio/settings/llm/test")
+    def test_llm_settings(body: LlmConfigBody | None = None):
+        from studio.engines.llm_ollama import OllamaLocalLLM
+        from studio.engines.llm_openai import OpenAICompatibleLLM
+        from studio.llm_config import load_llm_config
+
+        saved = load_llm_config(settings.data_dir)
+        prov = (body.provider if body else saved["provider"]).strip().lower()
+        model = (body.model if body and body.model else saved["model"]).strip()
+        base_url = (body.base_url if body and body.base_url else saved["base_url"]).strip()
+        api_key = (body.api_key if body and body.api_key else saved["api_key"]).strip()
+
+        probe_env = dict(ctx.env)
+        if prov == "openai_compat":
+            probe_env["SLICE_STUDIO_LLM_API_KEY"] = api_key
+            probe_env["SLICE_STUDIO_LLM_MODEL"] = model
+            probe_env["SLICE_STUDIO_LLM_BASE_URL"] = base_url
+            eng = OpenAICompatibleLLM(timeout=20.0)
+        elif prov == "ollama_local":
+            probe_env["SLICE_STUDIO_OLLAMA_MODEL"] = model
+            eng = OllamaLocalLLM()
+        else:
+            raise HTTPException(status_code=400, detail=f"不支持的模型提供方: {prov}")
+
+        probe_ctx = EngineContext(
+            profile=ctx.profile,
+            data_dir=ctx.data_dir,
+            models_dir=ctx.models_dir,
+            gpu_available=ctx.gpu_available,
+            env=probe_env,
+            ffmpeg_path=ctx.ffmpeg_path,
+        )
+        ok, reason = eng.available(probe_ctx)
+        if not ok:
+            return {"ok": False, "provider": prov, "model": model, "message": reason}
+        try:
+            out = eng.chat_json(
+                "你是连通性探针。只输出 JSON：{\"ok\": true}",
+                "ping",
+                {"type": "object", "required": ["ok"]},
+            )
+            return {"ok": bool(out.get("ok")), "provider": prov, "model": model, "message": "连接与 JSON 输出正常"}
+        except Exception as e:
+            return {"ok": False, "provider": prov, "model": model, "message": f"{type(e).__name__}: {e}"}
 
     # ---------- 引擎探测（设置页数据源） ----------
 

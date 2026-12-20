@@ -163,8 +163,17 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
   const doEdit = async () => {
     if (!editTarget) return
     const v = await editForm.validateFields()
+    const { teaser_quote, mood, ...rest } = v
+    const hp = { ...(editTarget.hook_plan || {}) }
+    if (typeof teaser_quote === 'string') {
+      if (teaser_quote.trim()) hp.teaser_quote = teaser_quote.trim()
+      else delete hp.teaser_quote
+    }
+    if (typeof mood === 'string' && mood) {
+      hp.mood = mood
+    }
     try {
-      await studioApi.patchClips1(editTarget.id, { user: USER, ...v })
+      await studioApi.patchClips1(editTarget.id, { user: USER, ...rest, hook_plan: hp })
       message.success('已精修')
       setEditTarget(null)
       void refresh()
@@ -180,13 +189,22 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
     return <>{origin === 'demo' && <Tag color="orange">演示</Tag>}{origin === 'unknown' && <Tag>来源未记录</Tag>}{value}</>
   }
   const cols0: StudioCandidateColumn[] = [
-    { title: '分', width: 110,
-      render: (c) => (
-        <Space size={4}>
-          <span style={{ color: weak(c) ? '#999' : undefined }}>{c.rank_score ?? '-'}</span>
-          {weak(c) && <Tag color="orange" style={{ fontSize: 10 }}>不建议</Tag>}
-        </Space>
-      ) },
+    { title: '评分与重排', width: 170,
+      render: (c) => {
+        const sc = (c.scores || {}) as Record<string, any>
+        const hy = sc.hybrid as Record<string, any> | undefined
+        const rrPos = sc.rerank_position as number | undefined
+        const mood = (c.hook_plan as Record<string, any> | null)?.mood as string | undefined
+        return (
+          <Space size={4} wrap>
+            <span style={{ color: weak(c) ? '#999' : undefined, fontWeight: 600 }}>{c.rank_score ?? '-'}</span>
+            {rrPos && <Tag color="purple" style={{ fontSize: 10 }}>Top {rrPos}</Tag>}
+            {weak(c) && <Tag color="orange" style={{ fontSize: 10 }}>不建议</Tag>}
+            {hy?.dangling_ref && <Tag color="gold" style={{ fontSize: 10 }}>悬空指代</Tag>}
+            {mood && <Tag color="cyan" style={{ fontSize: 10 }}>{mood}</Tag>}
+          </Space>
+        )
+      } },
     { title: '类型', width: 70, render: (c) => c.clip_type },
     { title: '区间', width: 110,
       render: (c) => `${fmtMs(c.start_ms)}-${fmtMs(c.end_ms)}` },
@@ -216,9 +234,12 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
     { title: '操作者', width: 110, render: (c) => c.created_by },
     { title: '操作', width: 80, compact: 'wide', render: (c) => (
       <Button size="small" onClick={() => {
+        const hp = (c.hook_plan || {}) as Record<string, any>
         editForm.setFieldsValue({
           start_ms: c.start_ms, end_ms: c.end_ms, title: c.title,
           caption: c.caption, adopted: c.adopted ?? false,
+          teaser_quote: hp.teaser_quote || '',
+          mood: hp.mood || 'calm',
         })
         setEditTarget(c)
       }}>精修</Button>
@@ -311,11 +332,11 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
           <Form.Item name="name" label="项目名" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="live_type" label="直播类型" initialValue="ecommerce" rules={[{ required: true }]}>
+          <Form.Item name="live_type" label="直播类型" initialValue="knowledge" rules={[{ required: true }]}>
             <Select options={[
+              { value: 'knowledge', label: '知识 / 口播访谈' },
               { value: 'ecommerce', label: '带货' },
               { value: 'entertainment', label: '娱乐' },
-              { value: 'knowledge', label: '知识' },
               { value: 'game', label: '游戏' },
               { value: 'talent', label: '才艺' },
             ]} />
@@ -358,6 +379,18 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
           </Form.Item>
           <Form.Item name="title" label="标题"><Input /></Form.Item>
           <Form.Item name="caption" label="文案"><Input.TextArea rows={2} /></Form.Item>
+          <Form.Item name="teaser_quote" label="暴论前置句（甩到开头的原文子串，留空则用核心金句）">
+            <Input placeholder="可选：贴入本片段内最抓人的一句原文" />
+          </Form.Item>
+          <Form.Item name="mood" label="情绪标签（用于情绪 BGM 自动配乐）">
+            <Select options={[
+              { value: 'calm', label: 'calm（理性/知识）' },
+              { value: 'serious', label: 'serious（严肃/警示）' },
+              { value: 'bold', label: 'bold（暴论/强观点）' },
+              { value: 'warm', label: 'warm（真诚/故事）' },
+              { value: 'playful', label: 'playful（轻松/幽默）' },
+            ]} />
+          </Form.Item>
           <Form.Item name="adopted" label="采纳状态">
             <Select options={[{ value: true, label: '已采纳' }, { value: false, label: '未采纳' }]} />
           </Form.Item>

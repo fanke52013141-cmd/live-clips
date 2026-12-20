@@ -62,9 +62,18 @@ def _passes(verdict: dict) -> bool:
     return bool(verdict.get("standalone")) and float(verdict.get("score", 0)) >= PASS_SCORE
 
 
+MAX_REPAIR_TIME_SHIFT_MS = 15_000
+_LIVE_TYPE_REPAIR_SHIFT: dict[str, int] = {
+    "knowledge": 3,
+    "story": 3,
+}
+
+
 def _validate_repair(
     old: dict, new_start: int, new_end: int, tr: TranscriptResult,
     lo: int, hi: int,
+    *,
+    max_sentence_shift: int = 1,
 ) -> str | None:
     """代码级校验修复边界。返回拒绝原因或 None。"""
     starts = [s.start_ms for s in tr.sentences]
@@ -73,12 +82,16 @@ def _validate_repair(
         return "修复边界未落在句界"
     if new_end <= new_start:
         return "修复后区间为空"
-    # 距原边界至多一个相邻句
     i_old = min(range(len(starts)), key=lambda i: abs(starts[i] - old["start_ms"]))
     j_old = min(range(len(ends)), key=lambda j: abs(ends[j] - old["end_ms"]))
     i_new, j_new = starts.index(new_start), ends.index(new_end)
-    if abs(i_new - i_old) > 1 or abs(j_new - j_old) > 1:
-        return "修复超出相邻句范围"
+    if abs(i_new - i_old) > max_sentence_shift or abs(j_new - j_old) > max_sentence_shift:
+        return f"修复超出相邻句范围(max={max_sentence_shift})"
+    if (
+        abs(new_start - int(old["start_ms"])) > MAX_REPAIR_TIME_SHIFT_MS
+        or abs(new_end - int(old["end_ms"])) > MAX_REPAIR_TIME_SHIFT_MS
+    ):
+        return f"修复时间偏移超限(>{MAX_REPAIR_TIME_SHIFT_MS}ms)"
     if not (lo <= new_end - new_start <= hi):
         return f"修复后时长不符({(new_end - new_start) / 1000:.1f}s)"
     return None
@@ -116,7 +129,8 @@ def review_candidates(
         fix = llm.chat_json(REPAIR_SYSTEM, repair_inp, REPAIR_SCHEMA)
         rounds.append({"action": "repair", "output": fix})
         start, end = int(fix["start_ms"]), int(fix["end_ms"])
-        why = _validate_repair(c, start, end, tr, lo, hi)
+        max_shift = _LIVE_TYPE_REPAIR_SHIFT.get(live_type, 1)
+        why = _validate_repair(c, start, end, tr, lo, hi, max_sentence_shift=max_shift)
         evidence = None if why else quote_evidence(c.get("quote", ""), tr, start, end)
         if not why and evidence is None:
             why = "修复后 quote 不在片段内"

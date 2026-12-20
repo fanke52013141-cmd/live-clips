@@ -118,6 +118,42 @@ def range_rms(path: str | Path, start_s: float, end_s: float) -> float:
     return float(np.sqrt((pcm ** 2).mean()))
 
 
+def estimate_noise_floor(path: str | Path, start_s: float, end_s: float, window_s: float = 0.2) -> float:
+    """自适应噪底估算（p10 窗口 RMS）：在有空调/键盘底噪的直播间仍能准确去气口。"""
+    import numpy as np
+
+    r = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-v", "error",
+            "-ss", f"{start_s:.3f}", "-to", f"{end_s:.3f}", "-i", str(path),
+            "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
+        ],
+        capture_output=True,
+    )
+    if r.returncode != 0:
+        return 0.01
+    pcm = np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    step = max(1, int(16000 * window_s))
+    n_win = pcm.size // step
+    if n_win < 3:
+        return 0.01
+    frames = pcm[: n_win * step].reshape(n_win, step)
+    rms_vals = np.sqrt((frames ** 2).mean(axis=1))
+    p10 = float(np.percentile(rms_vals, 10))
+    # 阈值 = max(0.008, min(0.06, p10 * 2.2))，既防底噪失效又不吞轻声人声
+    return round(max(0.008, min(0.06, p10 * 2.2)), 5)
+
+
+def vad_backend_name(models_dir: Path | None = None) -> str:
+    """探测当前可用的 VAD 后端（优先 silero_onnx，否则 adaptive_rms_v2）。"""
+    import importlib.util
+
+    if models_dir is not None and (models_dir / "silero_vad.onnx").is_file():
+        if importlib.util.find_spec("onnxruntime") is not None:
+            return "silero_onnx"
+    return "adaptive_rms_v2"
+
+
 def waveform_peaks(path: str | Path, buckets: int = 1000) -> list[float]:
     """音频振幅波形（W-1）：8kHz 单声道 PCM → 每桶绝对值峰值，归一化 0..1。
 

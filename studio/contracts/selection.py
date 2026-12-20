@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import jsonschema
 
 from studio.contracts.text import normalize_text
@@ -14,7 +16,7 @@ from studio.engines.base import TranscriptResult
 # 时长硬约束（毫秒），live_type 预设；项目级覆盖经 duration_range 传入
 DURATION_PRESETS: dict[str, tuple[int, int]] = {
     "ecommerce": (15_000, 60_000),
-    "knowledge": (30_000, 90_000),
+    "knowledge": (25_000, 120_000),
     "story": (60_000, 180_000),
     "entertainment": (15_000, 90_000),
     "game": (15_000, 90_000),
@@ -25,8 +27,27 @@ DEFAULT_DURATION = (15_000, 120_000)
 MAX_SNAP_OFFSET_MS = 2_000
 IOU_THRESHOLD = 0.5
 WEAK_THRESHOLD = 60.0
+HYBRID_WEAK_THRESHOLD = 65.0
 
 _WEIGHTS = {"hook": 0.35, "flow": 0.25, "value": 0.25, "trend": 0.15}
+
+# 分垂类权重（知识/口播访谈更看重 hook 与 value 密度）
+LIVE_TYPE_WEIGHTS: dict[str, dict[str, float]] = {
+    "knowledge": {"hook": 0.35, "value": 0.35, "flow": 0.20, "trend": 0.10},
+    "ecommerce": {"hook": 0.30, "value": 0.30, "flow": 0.20, "trend": 0.20},
+    "entertainment": {"hook": 0.40, "value": 0.15, "flow": 0.20, "trend": 0.25},
+    "game": {"hook": 0.40, "value": 0.15, "flow": 0.20, "trend": 0.25},
+}
+
+_DANGLING_OPENERS = (
+    "但是", "所以", "所以说", "不过", "而且", "接着", "刚才", "前面说",
+    "他刚才", "那个东西", "这玩意", "这个事儿", "因此",
+)
+_CONTRAST_MARKERS = (
+    "其实", "真相", "千万别", "不要", "错了", "反而", "本质", "根本",
+    "最大", "唯一", "为什么", "怎么", "难道", "居然", "竟然", "90%", "99%",
+)
+_NUMBER_RE = re.compile(r"\d+|[一二三四五六七八九十百千万亿两]+[%％倍块元万亿年个月天小时分钟]")
 
 _SCORE_DIM = {"type": "number", "minimum": 0, "maximum": 10}
 
@@ -47,6 +68,9 @@ CANDIDATE_SCHEMA: dict = {
                     "clip_type": {"type": "string"},
                     "reason": {"type": "string"},
                     "caption": {"type": "string"},
+                    "mood": {"type": "string"},
+                    "editing_pattern": {"type": "string"},
+                    "teaser_quote": {"type": "string"},
                     "scores": {
                         "type": "object",
                         "required": ["hook", "flow", "value", "trend"],
@@ -76,8 +100,59 @@ def validate_selection_output(out: dict) -> None:
         raise ContractError(f"选段输出不符合契约: {e.message} @ {list(e.absolute_path)}") from e
 
 
-def weighted(scores: dict) -> float:
-    return sum(float(scores.get(k, 0)) * w for k, w in _WEIGHTS.items())
+def weighted(scores: dict, live_type: str | None = None) -> float:
+    weights = LIVE_TYPE_WEIGHTS.get((live_type or "").strip().lower(), _WEIGHTS)
+    return sum(float(scores.get(k, 0)) * w for k, w in weights.items())
+
+
+def evaluate_hard_metrics(c: dict, tr: TranscriptResult) -> dict:
+    """Layer 1 代码确定性硬指标（零 LLM 幻觉）：悬空指代检测 + 前 3 秒信息密度。"""
+    start_ms = int(c["start_ms"])
+    end_ms = int(c["end_ms"])
+    opening_end = min(end_ms, start_ms + 3_500)
+    opening_text = "".join(
+        s.text for s in tr.sentences if s.end_ms > start_ms and s.start_ms < opening_end
+    ).strip()
+    head = opening_text[:12]
+    dangling = any(head.startswith(p) for p in _DANGLING_OPENERS)
+    dangling_penalty = 12.0 if dangling else 0.0
+
+    density = 45.0
+    if _NUMBER_RE.search(opening_text):
+        density += 20.0
+    if any(m in opening_text for m in _CONTRAST_MARKERS):
+        density += 20.0
+    if "？" in opening_text or "?" in opening_text:
+        density += 15.0
+    density = min(100.0, density)
+    return {
+        "dangling_ref": dangling,
+        "dangling_penalty": dangling_penalty,
+        "opening_density": round(density, 1),
+    }
+
+
+def hybrid_score_candidates(
+    candidates: list[dict],
+    tr: TranscriptResult,
+    *,
+    live_type: str = "knowledge",
+) -> None:
+    """三层混合绝对评分（废除盲目 Min-Max 40-99 拉伸，保留绝对淘汰门槛）。"""
+    for c in candidates:
+        scores = c.setdefault("scores", {})
+        sem = weighted(scores, live_type=live_type) * 10.0  # 0..100
+        hard = evaluate_hard_metrics(c, tr)
+        hard_score = hard["opening_density"]
+        raw = 0.72 * sem + 0.28 * hard_score - hard["dangling_penalty"]
+        final = round(max(0.0, min(99.0, raw)), 1)
+        scores["hybrid"] = {
+            "semantic_score": round(sem, 1),
+            **hard,
+            "live_type": live_type,
+        }
+        c["rank_score"] = final
+        scores["not_recommended"] = final < HYBRID_WEAK_THRESHOLD
 
 
 def rank_normalize(candidates: list[dict]) -> None:

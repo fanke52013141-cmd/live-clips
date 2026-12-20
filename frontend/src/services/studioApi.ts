@@ -88,6 +88,63 @@ export interface RenderOptions {
   l2_rank_threshold?: number
   use_gen_hooks?: boolean
   gen_asset_ids?: string[]
+  // Batch 1 & Batch 2 深度优化参数
+  pacing?: 'natural' | 'tight' | 'aggressive' | null
+  rough_cut?: boolean
+  framing_mode?: 'center' | 'smart_face'
+  punch_in_zoom?: boolean
+  crossfade_ms?: number
+  cold_open_sfx?: 'whoosh' | 'rewind' | null
+  intro_video?: string | null
+  outro_video?: string | null
+  dynamic_outro?: boolean
+  outro_cta_text?: string
+  bgm_path?: string | null
+  bgm_dir?: string | null
+  bgm_volume?: number
+  ken_burns_broll?: boolean
+  render_quality?: 'final' | 'draft'
+  self_heal?: boolean
+}
+
+export interface LocalDraftReceipt {
+  engine: string
+  zero_docker: boolean
+  portrait: boolean
+  artifact_id: string
+  drafts: {
+    candidate_id: string
+    draft_id: string
+    draft_name: string
+    draft_dir: string
+    content_path: string
+    meta_path: string
+    duration_ms: number
+    tracks: Record<string, number>
+  }[]
+}
+
+export interface LlmConfigState {
+  provider: 'openai_compat' | 'ollama_local'
+  base_url: string
+  model: string
+  has_api_key: boolean
+  api_key_masked: string
+}
+
+export interface LlmConfigPayload {
+  provider: 'openai_compat' | 'ollama_local'
+  base_url?: string
+  model: string
+  api_key?: string
+  clear_api_key?: boolean
+}
+
+export interface LlmTestResult {
+  ok: boolean
+  provider: string
+  model: string
+  message: string
 }
 
 export interface HookEstimate {
@@ -260,6 +317,22 @@ export const studioApi = {
     req<Record<string, any>>(`/studio/projects/${pid}/draft`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  exportLocalDraft: (pid: string, body: { out_dir?: string; portrait?: boolean } = {}) =>
+    req<LocalDraftReceipt>(`/studio/projects/${pid}/draft/local`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getLlmConfig: () => req<LlmConfigState>('/studio/settings/llm'),
+  saveLlmConfig: (body: LlmConfigPayload) =>
+    req<LlmConfigState>('/studio/settings/llm', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testLlmConfig: (body?: LlmConfigPayload) =>
+    req<LlmTestResult>('/studio/settings/llm/test', {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
     }),
   hookEstimate: (pid: string, body: { level: number; provider?: string; candidate_ids?: string[] }) =>
     req<HookEstimate>(`/studio/projects/${pid}/hooks/estimate`, {

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from studio.contracts.selection import CANDIDATE_SCHEMA, process_candidates
+from studio.contracts.selection import CANDIDATE_SCHEMA, hybrid_score_candidates, process_candidates
 from studio.engines.base import (
     ClipPlan,
     EngineContext,
@@ -38,10 +38,43 @@ from studio.models import (
     StudioProject,
     StudioTask,
 )
+from studio.pipeline.rerank import rerank_top_candidates
 from studio.pipeline.review import review_candidates
 from studio.pipeline.signals_context import apply_resonance, summarize_tracks
-from studio.prompts import resolve_prompt_body
+from studio.prompts import default_prompt_for, resolve_prompt_body
 from studio.settings import Settings
+
+
+def _chunk_sentences(
+    sentences: tuple[Sentence, ...], *, max_chars: int = 24_000, overlap_ms: int = 90_000
+) -> list[list[tuple[int, Sentence]]]:
+    """长视频滑窗分块（带时间重叠），防止单次塞爆上下文或中间遗忘。"""
+    if not sentences:
+        return []
+    chunks: list[list[tuple[int, Sentence]]] = []
+    start = 0
+    n = len(sentences)
+    while start < n:
+        cur: list[tuple[int, Sentence]] = []
+        chars = 0
+        i = start
+        while i < n:
+            s = sentences[i]
+            if cur and chars + len(s.text) > max_chars:
+                break
+            cur.append((i, s))
+            chars += len(s.text)
+            i += 1
+        chunks.append(cur)
+        if i >= n:
+            break
+        # 回退 overlap_ms 作为下一窗重叠上下文
+        cutoff = sentences[i - 1].end_ms - overlap_ms
+        nxt = i
+        while nxt > start + 1 and sentences[nxt - 1].start_ms >= cutoff:
+            nxt -= 1
+        start = max(start + 1, nxt)
+    return chunks
 
 
 class PipelineCancelled(Exception):
@@ -198,12 +231,9 @@ class Pipeline:
         self._check_cancel(cancel)
         res = self._registry.resolve("llm")
         degraded.extend({"engine": d.engine, "reason": d.reason} for d in res.degraded)
-        timeline = "\n".join(
-            f"{i}|{s.start_ms}|{s.end_ms}|{s.text}" for i, s in enumerate(tr.sentences)
-        )
         system = (
             getattr(project, "prompt_body", None)
-            or "你是直播切片选段助手。从时间轴中挑选值得独立传播的高光片段。"
+            or default_prompt_for(project.live_type)
         ) + "\n只输出 JSON。时间戳必须来自给定时间轴，quote 必须是转写原文子串。"
         self._emit(task_id, ProgressEvent("analyzing", 0, 1, "批", "LLM 选段中"), sink, degraded)
         # 偏好回流（P3-6）：人工采纳/否决 → 方向性偏置（无记录不注入噪声）
@@ -212,17 +242,31 @@ class Pipeline:
         pref_block = preference_prompt_block(
             preference_summary(self._sf, live_type=project.live_type)
         )
-        user = (
-            f"直播类型: {project.live_type}\n定向: {project.intent or '无'}\n"
-            f"背景: {project.background or '无'}\n"
-            + (f"{pref_block}\n" if pref_block else "")
-            + f"时间轴:\n{timeline}\n"
-            f"信号摘要（高能段优先关注）:\n{summarize_tracks(tracks)}\n"
-            '输出 {"candidates":[{start_ms,end_ms,clip_type,quote,reason,scores,title,caption}]}'
-        )
-        out = res.engine.chat_json(system, user, CANDIDATE_SCHEMA)
+        max_chars = 10_000 if res.engine.name == "ollama_local" else 24_000
+        chunks = _chunk_sentences(tr.sentences, max_chars=max_chars) or [[]]
+        merged_raw: list[dict] = []
+        sig_summary = summarize_tracks(tracks)
+        for ci, chunk in enumerate(chunks):
+            self._check_cancel(cancel)
+            timeline = "\n".join(
+                f"{idx}|{s.start_ms}|{s.end_ms}|{s.text}" for idx, s in chunk
+            )
+            user = (
+                f"直播类型: {project.live_type}\n定向: {project.intent or '无'}\n"
+                f"背景: {project.background or '无'}\n"
+                + (f"{pref_block}\n" if pref_block else "")
+                + f"时间轴 (片段 {ci + 1}/{len(chunks)}):\n{timeline}\n"
+                f"信号摘要（高能段优先关注）:\n{sig_summary}\n"
+                '输出 {"candidates":[{start_ms,end_ms,clip_type,quote,reason,scores,title,caption,mood,editing_pattern,teaser_quote}]}'
+            )
+            out = res.engine.chat_json(system, user, CANDIDATE_SCHEMA)
+            merged_raw.extend(out.get("candidates", []))
         # 契约铁律全部在 studio.contracts（P1-1）：schema/吸附/时长/quote/NMS/归一
-        kept, discarded = process_candidates(out, tr, live_type=project.live_type)
+        kept, discarded = process_candidates({"candidates": merged_raw}, tr, live_type=project.live_type)
+        # 真实模型启用三层混合评分 + Top-8 成对重排（mock 演示模式保持原有回归基线）
+        if res.engine.name != "mock_llm" and kept:
+            hybrid_score_candidates(kept, tr, live_type=project.live_type)
+            kept, _rerank_log = rerank_top_candidates(kept, res.engine, top_k=8, enabled=True)
         # 复审环（P1-2）：judge→repair→rejudge，每轮落回执；开关在 Profile
         kept, rev_discarded, review_log = review_candidates(
             kept, tr, res.engine, live_type=project.live_type,
@@ -235,6 +279,11 @@ class Pipeline:
         ids: list[str] = []
         with self._sf() as s:
             for c in kept:
+                hook_plan = None
+                if c.get("teaser_quote") or c.get("editing_pattern") or c.get("mood"):
+                    hook_plan = {
+                        k: c[k] for k in ("teaser_quote", "editing_pattern", "mood") if c.get(k)
+                    }
                 row = StudioCandidate(
                     project_id=project.id,
                     layer="clips0",
@@ -250,6 +299,7 @@ class Pipeline:
                     reason=c.get("reason"),
                     title=c.get("title"),
                     caption=c.get("caption"),
+                    hook_plan=hook_plan,
                     created_by="ai",
                 )
                 s.add(row)
@@ -359,26 +409,37 @@ class Pipeline:
         keep_breath_ms: int,
         cold_open: bool,
         flash_forward: bool,
+        pacing: str | None = None,
+        rough_cut: bool = False,
     ) -> tuple[list, tuple[int, int] | None, tuple[int, int] | None, dict]:
-        """剪辑决策（P2-2/P2-3）：返回 (cuts, cold_open区间, flash区间, 回执)。
+        """剪辑决策（P2-2/P2-3 + 深度优化）：返回 (cuts, cold_open区间, flash区间, 回执)。
 
-        定位失败自动跳过并记录，绝不阻断渲染。能量 VAD 为 v1（RMS 阈值），
-        神经 VAD 需模型批准后升级——回执如实标注。
+        定位失败自动跳过并记录，绝不阻断渲染。VAD 自动探测 silero_onnx / adaptive_rms_v2。
         """
-        from studio.media import range_rms, scan_silence
-        from studio.pipeline.editlist import detect_breaths, detect_fillers
+        from studio.media import estimate_noise_floor, range_rms, scan_silence, vad_backend_name
+        from studio.pipeline.editlist import PACING_PRESETS, detect_breaths, detect_fillers
 
+        vad_name = vad_backend_name(self._settings.models_dir)
+        reported_vad = vad_name if (pacing or vad_name != "adaptive_rms_v2") else "energy_rms_v1"
         cuts: list = []
         receipt: dict = {
-            "debreath": [], "filler": [], "cold_open": None,
-            "flash_forward": None, "skipped": [], "vad": "energy_rms_v1",
+            "debreath": [], "filler": [], "rough_cut": None, "cold_open": None,
+            "flash_forward": None, "skipped": [], "vad": reported_vad,
         }
+        min_gap_ms = 600
+        eff_keep_breath = keep_breath_ms
+        if pacing and pacing in PACING_PRESETS:
+            min_gap_ms = PACING_PRESETS[pacing]["min_gap_ms"]
+            eff_keep_breath = PACING_PRESETS[pacing]["keep_breath_ms"]
         if debreath and words:
             silences = scan_silence(source_path, clip.start_ms / 1000, clip.end_ms / 1000)
+            eth = estimate_noise_floor(source_path, clip.start_ms / 1000, clip.end_ms / 1000)
             bc = detect_breaths(
                 words, clip.start_ms, clip.end_ms, silences,
                 lambda a, b: range_rms(source_path, a, b),
-                keep_breath_ms=keep_breath_ms,
+                min_gap_ms=min_gap_ms,
+                keep_breath_ms=eff_keep_breath,
+                energy_threshold=eth,
             )
             cuts.extend(bc)
             receipt["debreath"] = [
@@ -390,10 +451,24 @@ class Pipeline:
             receipt["filler"] = [
                 {"start_ms": c.start_ms, "end_ms": c.end_ms, "reason": c.reason} for c in fc
             ]
+        if rough_cut and words:
+            try:
+                from studio.pipeline.rough_cut import detect_redundant_clauses
+
+                lres = self._registry.resolve("llm")
+                rc_cuts, rc_receipt = detect_redundant_clauses(
+                    words, clip.start_ms, clip.end_ms, quote=clip.quote, llm=lres.engine
+                )
+                cuts.extend(rc_cuts)
+                receipt["rough_cut"] = rc_receipt
+            except Exception as ex:
+                receipt["skipped"].append(f"rough_cut 跳过: {type(ex).__name__}: {ex}")
         co_span: tuple[int, int] | None = None
         if cold_open:
-            # quote 确定性定位：切片内找包含 quote 的句（归一化去空格），句界即词界
-            q = "".join((clip.quote or "").split())
+            # 优先使用专门筛选的 teaser_quote，回退到 clip.quote
+            hp = clip.hook_plan or {}
+            target_q = str(hp.get("teaser_quote") or clip.quote or "")
+            q = "".join(target_q.split())
             if q:
                 for s in sentences:
                     st = "".join(str(s.get("text", "")).split())
@@ -443,6 +518,23 @@ class Pipeline:
         l2_rank_threshold: float = 80.0,
         use_gen_hooks: bool = False,
         gen_asset_ids: list[str] | None = None,
+        # 深度优化参数（全部带安全默认值，不破坏既有调用）
+        pacing: str | None = None,
+        rough_cut: bool = False,
+        framing_mode: str = "center",
+        punch_in_zoom: bool = False,
+        crossfade_ms: int = 0,
+        cold_open_sfx: str | None = None,
+        intro_video: str | None = None,
+        outro_video: str | None = None,
+        dynamic_outro: bool = False,
+        outro_cta_text: str = "点赞收藏，评论区聊聊你的看法",
+        bgm_path: str | None = None,
+        bgm_dir: str | None = None,
+        bgm_volume: float = 0.14,
+        ken_burns_broll: bool = False,
+        render_quality: str = "final",
+        self_heal: bool = True,
         cancel: threading.Event | None = None,
         progress: ProgressFn | None = None,
     ) -> PipelineResult:
@@ -535,6 +627,7 @@ class Pipeline:
                     debreath=debreath, filler_cut=filler_cut,
                     keep_breath_ms=keep_breath_ms,
                     cold_open=cold_open, flash_forward=flash_forward,
+                    pacing=pacing, rough_cut=rough_cut,
                 )
                 for skip in edit_receipt["skipped"]:
                     degraded.append({"engine": "hook_locate", "reason": skip})
@@ -622,6 +715,20 @@ class Pipeline:
                 hook_receipt["gen"] = {
                     "broll_image": broll, "hook_video": gen_video, "aigc_badge": aigc_badge,
                 }
+                from studio.engines.brand_kit import resolve_mood_bgm
+
+                clip_mood = (clip.hook_plan or {}).get("mood")
+                resolved_bgm = resolve_mood_bgm(clip_mood, bgm_path=bgm_path, bgm_dir=bgm_dir)
+                dyn_outro = (
+                    {
+                        "summary": clip.title or clip.quote,
+                        "question": f"你认同「{(clip.title or clip.quote)[:18]}」吗？",
+                        "cta": outro_cta_text,
+                        "duration_s": 2.5,
+                    }
+                    if dynamic_outro and not outro_video
+                    else None
+                )
                 plan = RenderPlan(
                     clip=clip, platform=platform, portrait=portrait, subtitles=subtitles,
                     out_path=str(out_path), source_path=mat.file_path, words=words,
@@ -631,6 +738,18 @@ class Pipeline:
                     flash_forward=ff_span,
                     hook_overlay=overlay, hook_audio=hook_audio,
                     broll_image=broll, hook_video=gen_video, aigc_badge=aigc_badge,
+                    framing_mode=framing_mode,
+                    punch_in_zoom=punch_in_zoom,
+                    crossfade_ms=crossfade_ms,
+                    cold_open_sfx=cold_open_sfx,
+                    intro_video=intro_video,
+                    outro_video=outro_video,
+                    dynamic_outro=dyn_outro,
+                    bgm_path=resolved_bgm,
+                    bgm_volume=bgm_volume,
+                    ken_burns_broll=ken_burns_broll,
+                    render_quality=render_quality,
+                    self_heal=self_heal,
                 )
 
                 def step(ev: ProgressEvent) -> None:

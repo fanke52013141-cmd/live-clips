@@ -49,10 +49,11 @@ def test_signals_resolve_individually():
     reg = make_registry()
     res = reg.resolve_name("mock_signal")
     assert res.engine.name == "mock_signal"
-    # P1-4 起 danmaku/audio 已实现（素材级探测在 extract）
+    # P1-4 起 danmaku/audio 已实现；Batch 3 起 visual 已实现
     assert reg.resolve_name("danmaku").engine.name == "danmaku"
+    assert reg.resolve_name("visual").engine.name == "visual"
     with pytest.raises(EngineUnavailable):
-        reg.resolve_name("visual")  # 未实现
+        reg.resolve_name("nonexistent_signal")  # 未实现
 
 
 def test_custom_factory_first_available_wins():

@@ -52,11 +52,13 @@ def default_factories() -> dict[str, Callable[[], Engine]]:
     from studio.engines.asr_whisper import WhisperASR
     from studio.engines.diarize_campp import CamppDiarizer
     from studio.engines.llm_ollama import OllamaLocalLLM
+    from studio.engines.llm_openai import OpenAICompatibleLLM
     from studio.engines.hooks_text import TextOverlayHook
     from studio.engines.hooks_tts import TtsHook
     from studio.engines.render_ffmpeg import FfmpegRenderer
     from studio.engines.signals_audio import LoudnessSignal
     from studio.engines.signals_danmaku import DanmakuSignal
+    from studio.engines.signals_visual import VisualSignal
 
     return {
         "mock_asr": mock.MockASR,
@@ -67,12 +69,14 @@ def default_factories() -> dict[str, Callable[[], Engine]]:
         "mock_render": mock.MockRenderer,
         # 真实 ASR 引擎（P0-4）；懒加载重依赖，available() 显式探测
         "bailian": BailianASR,
+        "openai_compat": OpenAICompatibleLLM,
         "ollama_local": OllamaLocalLLM,
         "whisper_cpu": WhisperASR,
         "paraformer_cpu": ParaformerASR,
-        # 信号抽取器（P1-4）：纯 CPU，双档案无差别
+        # 信号抽取器（P1-4 + Batch 3 视觉运动）：纯 CPU，双档案无差别
         "danmaku": DanmakuSignal,
         "audio": LoudnessSignal,
+        "visual": VisualSignal,
         # 说话人分离（P1-7）：可选开关，默认关
         "campp_cpu": CamppDiarizer,
         # 制作钩子（P2-4/P2-5）：L1 文字贴片 / L2 TTS（edge-tts 主+SAPI 兜底）
@@ -123,6 +127,17 @@ class EngineRegistry:
 
     def resolve(self, stage: str) -> Resolution:
         chain: tuple[str, ...] = getattr(self._settings.chains, stage)
+        # If user configured cloud OpenAI-compatible credentials (SLICE_STUDIO_LLM_API_KEY +
+        # SLICE_STUDIO_LLM_MODEL), seamlessly prefer openai_compat ahead of ollama_local
+        # without breaking default profile degradation chains when unconfigured.
+        if stage == "llm" and "openai_compat" not in chain:
+            import os
+
+            env = self._ctx.env
+            has_key = bool((env.get("SLICE_STUDIO_LLM_API_KEY") or os.environ.get("SLICE_STUDIO_LLM_API_KEY") or env.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "")).strip())
+            has_model = bool((env.get("SLICE_STUDIO_LLM_MODEL") or os.environ.get("SLICE_STUDIO_LLM_MODEL") or env.get("OPENAI_MODEL") or os.environ.get("OPENAI_MODEL", "")).strip())
+            if has_key and has_model:
+                chain = ("openai_compat", *chain)
         degraded: list[Degradation] = []
         for name in chain:
             # 链尾统一兜底到对应阶段的 mock（显式映射，避免单复数歧义）

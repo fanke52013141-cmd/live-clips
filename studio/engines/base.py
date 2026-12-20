@@ -127,6 +127,23 @@ class RenderPlan:
     aigc_badge: bool = False  # AI 内容显式角标（全程「AI生成」）
     sentence_captions: tuple[Sentence, ...] = ()  # 无词级时用真实句级时码，无逐词高亮
     snap_to_word_boundaries: bool = False  # 已采纳的时间是最终剪点；只有自动选段预览可显式吸附
+    # 深度优化扩展（全部带安全默认值，保持历史调用与单测 100% 兼容）
+    framing_mode: str = "center"  # center | smart_face（复用 YuNet 人脸取景）
+    punch_in_zoom: bool = False  # 跳剪微推镜（1.0x <-> 1.14x 交替消除单机位瞬移）
+    crossfade_ms: int = 0  # 段接缝音频微交叉淡化（建议 18ms；0=兼容旧路径）
+    cold_open_sfx: str | None = None  # whoosh | rewind | None（暴论前置转场音效）
+    intro_video: str | None = None  # 自定义片头视频 MP4
+    outro_video: str | None = None  # 自定义片尾视频 MP4
+    dynamic_outro: dict | None = None  # {summary, question, cta, duration_s} 动态 CTA 片尾
+    bgm_path: str | None = None  # 情绪 BGM 音轨（启用 sidechaincompress 人声闪避）
+    bgm_volume: float = 0.14  # BGM 基准音量
+    ken_burns_broll: bool = False  # L3 生图启用 Ken Burns 缓推运镜 + 轻音效替代静音静帧
+    render_quality: str = "final"  # final | draft（draft=流复制秒级预览稿）
+    self_heal: bool = True  # 首尾黑帧/超长静音缺陷自动微调重渲一次
+    # Batch 3：问答跨段缝合 / 动作气口 4x 变速 / 关键词跳色弹跳字幕
+    body_spans: tuple[tuple[int, int], ...] = ()  # 非连续源区间（qa_compress 跳过中间闲聊）
+    speedup_spans: tuple[tuple[int, int, float], ...] = ()  # (start_ms, end_ms, speed) 动作气口变速滑过
+    highlight_keywords: tuple[str, ...] = ()  # 字幕关键词放大跳色强调
 
 
 @dataclass(frozen=True)
