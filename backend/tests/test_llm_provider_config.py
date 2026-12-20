@@ -21,9 +21,7 @@ class _FakeOpenAIClient:
 
 @pytest.fixture
 def fake_openai(monkeypatch):
-    module = types.ModuleType("openai")
-    module.OpenAI = _FakeOpenAIClient
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", _FakeOpenAIClient)
     _FakeOpenAIClient.created.clear()
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     return _FakeOpenAIClient
@@ -58,6 +56,7 @@ def test_openai_provider_uses_custom_base_url_and_placeholder_key(fake_openai):
     # 本地地址会额外带一个不走系统代理的 httpx.Client（见 is_local_url）
     http_client = created.pop("http_client")
     assert http_client.trust_env is False
+    assert http_client.follow_redirects is False
     assert created == {
         "api_key": OPENAI_COMPATIBLE_PLACEHOLDER_KEY,
         "base_url": "http://localhost:11434/v1",
@@ -192,7 +191,7 @@ class _ChatCapableClient(_FakeOpenAIClient):
 
 
 def test_test_api_endpoint_accepts_keyless_custom_endpoint(monkeypatch, fake_openai):
-    sys.modules["openai"].OpenAI = _ChatCapableClient
+    monkeypatch.setattr("openai.OpenAI", _ChatCapableClient)
     from backend.api.v1 import settings as settings_api
 
     monkeypatch.setattr(settings_api, "check_desktop_mode", lambda relaxed=False: True)

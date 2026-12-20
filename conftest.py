@@ -20,6 +20,6 @@ if not os.environ.get("AUTOCLIP_DATA_DIR"):
     _test_data_dir = os.path.join(tempfile.gettempdir(), "autoclip-pytest-data")
     os.environ["AUTOCLIP_DATA_DIR"] = _test_data_dir
 if not os.environ.get("DATABASE_URL"):
-    _db_dir = os.path.join(_test_data_dir, "data")
+    _db_dir = os.path.join(os.environ["AUTOCLIP_DATA_DIR"], "data")
     os.makedirs(_db_dir, exist_ok=True)
     os.environ["DATABASE_URL"] = f"sqlite:///{_db_dir.replace(os.sep, '/')}/autoclip.db"

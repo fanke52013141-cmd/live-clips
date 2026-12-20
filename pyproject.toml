@@ -36,6 +36,7 @@ dependencies = [
   "pysrt==1.1.2",
   "psutil==7.2.2",
   "pytz==2026.3.post1",
+  "json-repair==0.64.9",
   "openai==3.8.0",
   "google-genai==2.22.0",
   "dashscope==1.27.4",

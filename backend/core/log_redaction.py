@@ -60,12 +60,22 @@ class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if getattr(record, "_autoclip_redacted", False):
             return True
-        try:
-            message = record.getMessage()
-        except Exception:  # noqa: BLE001 - bad format args; fall back to raw msg
-            message = str(record.msg)
-        record.msg = redact_text(message)
-        record.args = ()
+        # Uvicorn's AccessFormatter builds the request line from five positional
+        # fields, even after getMessage(). Redact those fields without flattening
+        # the canonical access record; ordinary records still use whole-message
+        # redaction (including credentials spanning formatting arguments).
+        if (record.name == "uvicorn.access" and record.msg == '%s - "%s %s HTTP/%s" %d'
+                and isinstance(record.args, tuple) and len(record.args) == 5
+                and isinstance(record.args[-1], int)):
+            *fields, status = record.args
+            record.args = (*[redact_text(str(field)) for field in fields], status)
+        else:
+            try:
+                message = record.getMessage()
+            except Exception:  # noqa: BLE001 - bad format args; fall back to raw msg
+                message = str(record.msg)
+            record.msg = redact_text(message)
+            record.args = ()
         if record.exc_info and not record.exc_text:
             record.exc_text = self._formatter.formatException(record.exc_info)
         if record.exc_text:

@@ -29,9 +29,7 @@ class _FakeOpenAIClient:
 
 @pytest.fixture
 def fake_openai(monkeypatch):
-    module = types.ModuleType("openai")
-    module.OpenAI = _FakeOpenAIClient
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", _FakeOpenAIClient)
     _FakeOpenAIClient.created.clear()
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     for name in ("LLM_PROVIDER", "API_MODEL_NAME", "LLM_MODEL", "API_OPENAI_API_KEY", "OPENAI_API_KEY"):

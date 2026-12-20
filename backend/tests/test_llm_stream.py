@@ -181,9 +181,7 @@ def test_a_failed_snapshot_and_a_call_without_a_project_are_left_alone(monkeypat
 
 
 def test_openai_stream_chunks_keep_the_shortened_read_timeout(monkeypatch):
-    import sys
-    import types
-    import httpx
+    from openai import Timeout
     from backend.core import llm_providers as providers
 
     def chunks():
@@ -207,16 +205,14 @@ def test_openai_stream_chunks_keep_the_shortened_read_timeout(monkeypatch):
         def __init__(self, **kwargs):
             self.chat = SimpleNamespace(completions=Completions())
 
-    module = types.ModuleType("openai")
-    module.OpenAI = Client
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", Client)
     provider = providers.OpenAIProvider("sk-test", "gpt-4o-mini", base_url="https://example.test/v1")
     with bound_clip_job(9):
         reply = provider.call("hi")
     assert reply.content == "你好"
     assert reply.usage["total_tokens"] == 5
     assert calls[0]["stream"] is True
-    assert isinstance(calls[0]["timeout"], httpx.Timeout)
+    assert isinstance(calls[0]["timeout"], Timeout)
     assert calls[0]["timeout"].read <= 9
 
 
@@ -248,7 +244,9 @@ def test_sdk_stream_handle_with_a_json_body_is_one_completion():
     assert handle.closed is True
 
 
-def test_openai_reads_json_when_the_host_ignores_stream():
+@pytest.mark.parametrize("budget", [None, 9])
+def test_openai_reads_json_when_the_host_ignores_stream(budget):
+    from contextlib import nullcontext
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from backend.core.llm_providers import OpenAIProvider
 
@@ -277,18 +275,23 @@ def test_openai_reads_json_when_the_host_ignores_stream():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        reply = OpenAIProvider(
+        provider = OpenAIProvider(
             "sk-test", "slow-thinker", base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
-        ).call("想很久")
+        )
+        try:
+            with bound_clip_job(budget) if budget is not None else nullcontext():
+                reply = provider.call("想很久")
+        finally:
+            provider.client.close()
     finally:
         server.shutdown()
+        server.server_close()
+        thread.join()
     assert reply.content == "整包仍在"
     assert reply.usage["total_tokens"] == 3
 
 
 def test_openai_falls_back_when_the_host_rejects_stream(monkeypatch):
-    import sys
-    import types
     from backend.core import llm_providers as providers
 
     calls = []
@@ -305,9 +308,7 @@ def test_openai_falls_back_when_the_host_rejects_stream(monkeypatch):
             choice = SimpleNamespace(message=message, finish_reason="stop")
             return SimpleNamespace(choices=[choice], usage=None)
 
-    module = types.ModuleType("openai")
-    module.OpenAI = lambda **kwargs: SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
-    monkeypatch.setitem(sys.modules, "openai", module)
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: SimpleNamespace(chat=SimpleNamespace(completions=Completions())))
     reply = providers.OpenAIProvider("sk-test", "gpt-4o-mini", base_url="https://example.test/v1").call("hi")
     assert reply.content == "ok"
     assert calls == [True, False]
