@@ -413,8 +413,8 @@ const PublishClipPage: React.FC = () => {
             : null
 
   return (
-    <div className="ac-page ac-page--narrow">
-      <header>
+    <div className="ac-page stitch-publish-clip">
+      <header className="stitch-publish-form-header">
         <button className="ac-back" onClick={() => navigate(`/project/${projectId}`)}>
           <Icon.Back />{t("项目")}
         </button>
@@ -424,6 +424,19 @@ const PublishClipPage: React.FC = () => {
           <span className="dot" />
           <a href={publishGuideHref(i18n.language)} onClick={(e) => { e.preventDefault(); void openExternalLink(publishGuideHref(i18n.language)) }} style={{ color: 'var(--ac-accent)' }}>{t("操作教程")}</a>
         </div>
+        {!loading && (
+          <div className="stitch-publish-actions">
+            <Btn loading={savingFile} disabled={phase === 'running' || phase === 'waiting'} onClick={() => void downloadFile()}>{t("下载成片")}</Btn>
+            {ready && phase !== 'done' && phase !== 'partial' && phase !== 'scheduled' && (
+              <Btn variant="cta" loading={phase === 'running' || phase === 'waiting'} disabled={!selected.length || savingFile} onClick={() => void publish()}>
+                {when === 'later' ? t("排期发布") : t("开始发布")}
+              </Btn>
+            )}
+            {(phase === 'done' || phase === 'partial' || phase === 'scheduled') && (
+              <Btn onClick={() => navigate(`/project/${projectId}/publish`)}>{t("查看发布记录")}</Btn>
+            )}
+          </div>
+        )}
       </header>
 
       <div className="ac-rows" style={{ marginTop: 28 }}>
@@ -479,9 +492,10 @@ const PublishClipPage: React.FC = () => {
             <Row wide label={t("描述")} hint={t("YouTube、LinkedIn、Facebook、Pinterest 和 B 站会用到。")}>
               <textarea className="ac-input ac-textarea" style={{ minHeight: 88 }} aria-label={t("描述")} value={description} onChange={(e) => setDescription(e.target.value)} />
             </Row>
+            <div className="stitch-publish-cover">
             <Row stack label={t("封面")} hint={t("生图失败或未生成时，投稿会自动截帧，不会卡住发布。")}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%' }}>
-                <div style={{
+                <div className={`stitch-publish-cover-preview${coverPlatform(selected) === 'douyin' ? ' is-portrait' : ''}`} style={{
                   width: '100%',
                   maxWidth: 360,
                   aspectRatio: coverPlatform(selected) === 'douyin' ? '9 / 16' : '16 / 9',
@@ -513,6 +527,7 @@ const PublishClipPage: React.FC = () => {
                 )}
               </div>
             </Row>
+            </div>
           </>
         )}
         {!loading && !studioJobId && (
@@ -558,19 +573,6 @@ const PublishClipPage: React.FC = () => {
       )}
       {error && <p style={{ marginTop: 12, color: 'var(--ac-error)', fontSize: 13 }}>{error}</p>}
 
-      {!loading && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 28 }}>
-          <Btn loading={savingFile} disabled={phase === 'running' || phase === 'waiting'} onClick={() => void downloadFile()}>{t("下载成片")}</Btn>
-          {ready && phase !== 'done' && phase !== 'partial' && phase !== 'scheduled' && (
-            <Btn variant="cta" loading={phase === 'running' || phase === 'waiting'} disabled={!selected.length || savingFile} onClick={() => void publish()}>
-              {when === 'later' ? t("排期发布") : t("开始发布")}
-            </Btn>
-          )}
-          {(phase === 'done' || phase === 'partial' || phase === 'scheduled') && (
-            <Btn onClick={() => navigate(`/project/${projectId}/publish`)}>{t("查看发布记录")}</Btn>
-          )}
-        </div>
-      )}
     </div>
   )
 }

@@ -12,7 +12,7 @@ function history(i18n){
   'react/jsx-runtime':require('react/jsx-runtime'),
   'react-i18next':{useTranslation:()=>({t:s=>i18n.t(s)})},
   '../../i18n':{t:s=>i18n.t(s),getLocale:()=>i18n.language},
-  '../../ui':{Dialog:p=>React.createElement('section',null,p.children),ProgressLine:()=>null},
+  '../../ui':{Dialog:p=>React.createElement('section',null,p.children,p.footer),Btn:p=>React.createElement('button',{onClick:p.onClick},p.children),ProgressLine:()=>null},
   'react-router-dom':{Link:p=>React.createElement('a',null,p.children)},
   './StudioDownloadLink':{default:()=>null},
  }

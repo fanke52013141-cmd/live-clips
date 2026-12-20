@@ -31,12 +31,12 @@ function Scope({ pid, page: Page, stage }: { pid: string; page: ComponentType<St
       .catch(() => { if (active) setError(true) })
     return () => { active = false }
   }, [reload])
-  if (error) return <Alert type="error" message="无法读取 SliceStudio 项目，请确认本地服务已启动。"
-    action={<Button onClick={() => setReload((n) => n + 1)}>重试</Button>} />
+  if (error) return <div className="stitch-route-notice"><Alert type="error" message="无法读取 SliceStudio 项目，请确认本地服务已启动。"
+    action={<Button onClick={() => setReload((n) => n + 1)}>重试</Button>} /></div>
   if (!projects) return <Spin style={{ margin: 40 }} />
-  if (pid && !projects.some((p) => p.id === pid)) return <Alert type="warning" message="在 SliceStudio 中找不到这个项目"
+  if (pid && !projects.some((p) => p.id === pid)) return <div className="stitch-route-notice"><Alert type="warning" message="在 SliceStudio 中找不到这个项目"
     description="两个工作台的项目编号不通用。请选择已有的审核项目，或在候选审核台导入原片。"
-    action={<Link to={studioPath(stage === 'transcript' ? 'review' : stage)}>选择项目</Link>} />
+    action={<Link to={studioPath(stage === 'transcript' ? 'review' : stage)}>选择项目</Link>} /></div>
   return <Page pid={pid} projects={projects} refreshProjects={() => setReload((n) => n + 1)} />
 }
 
@@ -45,7 +45,7 @@ export function StudioStageLinks({ pid, current }: { pid: string; current: Studi
   const stages: Array<[StudioStage, string]> = [
     ['review', '返回审核台'], ['transcript', '逐字稿'], ['render', '渲染审阅'], ['compliance', '合规发布'],
   ]
-  return <Space wrap>{stages.filter(([s]) => s !== current).map(([s, label]) => (
+  return <Space wrap className="stitch-stage-links">{stages.filter(([s]) => s !== current).map(([s, label]) => (
     <Link key={s} to={studioPath(s, pid)} >{label}</Link>
   ))}</Space>
 }

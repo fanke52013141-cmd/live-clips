@@ -81,10 +81,18 @@ export default function QuitGuard() {
       description={t('退出会中断正在进行的制作。可以选择后台继续，完成后会通知你。')}
       footer={
         <div className="studio-actions">
-          <Btn variant="cta" onClick={() => choose('background')}>{t('后台继续')}</Btn>
           <Btn onClick={() => choose('quit')}>{t('仍然退出')}</Btn>
+          <Btn variant="cta" onClick={() => choose('background')}>{t('后台继续')}</Btn>
         </div>
       }
-    />
+    >
+      <span className="stitch-quit-guard-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3 4.5 6v5c0 4.8 3.1 8.1 7.5 10 4.4-1.9 7.5-5.2 7.5-10V6L12 3Z" />
+          <rect x="9.5" y="10.5" width="5" height="4.5" rx="1" />
+          <path d="M10.5 10.5V9.3a1.5 1.5 0 0 1 3 0v1.2" />
+        </svg>
+      </span>
+    </Dialog>
   )
 }

@@ -2,7 +2,7 @@
 // P1 为只读审阅；即点改错/热词管理在 P2 与转写纠错页合并实现。
 import { useEffect, useState } from 'react'
 import { StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
-import { Alert, Button, Card, Empty, Space, Spin, Tag, message } from 'antd'
+import { Button, Card, Empty, Space, Spin, Tag, message } from 'antd'
 import { StudioTranscript, fmtMs, studioApi } from '../services/studioApi'
 
 export default function StudioTranscriptPage({ pid: id }: StudioPageProps) {
@@ -22,8 +22,8 @@ export default function StudioTranscriptPage({ pid: id }: StudioPageProps) {
   if (loading) return <Spin style={{ margin: 48 }} />
 
   return (
-    <div style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}>
-      <Space style={{ marginBottom: 12 }}>
+    <div className="stitch-workbench stitch-workbench--transcript">
+      <Space wrap className="stitch-transcript-nav">
         <StudioStageLinks current="transcript" pid={id} />
         {tr && (
           <Button onClick={() => setShowWords((v) => !v)}>
@@ -36,16 +36,19 @@ export default function StudioTranscriptPage({ pid: id }: StudioPageProps) {
         <Empty description="暂无转写（先在审核台运行管线）" />
       ) : (
         <>
-          <Alert
-            style={{ marginBottom: 12 }}
-            type="info"
-            message={`引擎: ${tr.engine} / ${tr.model}｜词级: ${tr.word_level ? '是' : '否（句级）'}`}
-            description={tr.hotwords?.length ? `热词: ${tr.hotwords.join('、')}` : undefined}
-          />
-          <Card size="small">
+          <div className="stitch-transcript-engine">
+            <div className="stitch-transcript-engine-info">
+              <span>引擎: {tr.engine} / {tr.model}</span>
+              <Tag color={tr.word_level ? 'success' : 'default'}>词级: {tr.word_level ? '是' : '否（句级）'}</Tag>
+            </div>
+            {!!tr.hotwords?.length && <div className="stitch-transcript-hotwords">
+              <span>热词：</span>{tr.hotwords.map((word, index) => <Tag key={`${word}-${index}`}>{word}</Tag>)}
+            </div>}
+          </div>
+          <Card size="small" className="stitch-transcript-sentences">
             {tr.sentences.map((s, i) => (
-              <div key={i} style={{ padding: '6px 0', borderBottom: '1px solid #f0f0f0' }}>
-                <Tag color="blue" style={{ fontFamily: 'monospace' }}>
+              <div key={i} className="stitch-transcript-sentence">
+                <Tag className="stitch-transcript-time">
                   {fmtMs(s.start_ms)}-{fmtMs(s.end_ms)}
                 </Tag>
                 <span>{s.text}</span>

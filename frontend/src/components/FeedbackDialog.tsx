@@ -2,7 +2,7 @@ import { t } from '../i18n'
 import { useTranslation } from 'react-i18next'
 import React, { useEffect, useMemo, useState } from 'react'
 import { message } from 'antd'
-import { Btn, Dialog, Icon, Segmented } from '../ui'
+import { Btn, Dialog, Icon, Section, Segmented } from '../ui'
 import {
   FEEDBACK_DISCUSSIONS_URL,
   FEEDBACK_ISSUES_URL,
@@ -21,13 +21,15 @@ interface FeedbackDialogProps {
   open: boolean
   onClose: () => void
   context: FeedbackContext
+  inline?: boolean
+  onActivate?: () => void
 }
 
 /**
  * 应用内反馈 — 设置页「反馈」与项目失败态共用。
  * 自动附带版本 / 系统 / 架构 / LLM provider & 模型 / 失败阶段与错误，用户只需写一句话。
  */
-const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context }) => {
+const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context, inline = false, onActivate }) => {
   useTranslation()
   const [category, setCategory] = useState<FeedbackCategory>(context.source === 'failure' ? 'bug' : 'idea')
   const [text, setText] = useState('')
@@ -40,9 +42,11 @@ const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context 
 
   useEffect(() => {
     if (!open) return
-    setText('')
-    setContact('')
-    setCategory(context.source === 'failure' ? 'bug' : 'idea')
+    if (!inline) {
+      setText('')
+      setContact('')
+      setCategory(context.source === 'failure' ? 'bug' : 'idea')
+    }
     collectLlmContext().then(setLlm)
     resolveFeedbackSurvey().then((s) => trackFeedbackOpened(context, s))
     // Background project refreshes replace context objects. Keep the user's
@@ -51,6 +55,11 @@ const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context 
 
   const handleClose = () => {
     resolveFeedbackSurvey().then((s) => trackFeedbackDismissed(context, s))
+    if (inline) {
+      setText('')
+      setContact('')
+      setCategory(context.source === 'failure' ? 'bug' : 'idea')
+    }
     onClose()
   }
 
@@ -64,6 +73,7 @@ const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context 
       const result = await submitFeedback({ category, text: text.trim(), contact: contact.trim() || undefined, context: fullContext })
       if (result.ok) {
         message.success(t("已收到。这句话会先到 PostHog，再公开出现在 GitHub。"))
+        if (inline) { setText(''); setContact('') }
         onClose()
       } else {
         message.info(t("没有直接送达，请在打开的 GitHub 页面再提交一次。"))
@@ -83,29 +93,24 @@ const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context 
   if (fullContext.error_code) ctxChips.push(fullContext.error_code)
   if (fullContext.transcription_provider) ctxChips.push(`${fullContext.transcription_provider}${fullContext.transcription_model ? ` · ${fullContext.transcription_model}` : ''}`)
 
-  return (
-    <Dialog
-      open={open}
-      onClose={handleClose}
-      title={context.source === 'failure' ? t("这次没出片，告诉我们哪里不对") : t("反馈")}
-      description={
+  const title = context.source === 'failure' ? t("这次没出片，告诉我们哪里不对") : t("反馈")
+  const description =
         context.source === 'failure'
           ? t("错误信息和运行环境会自动附上，你只需要补一句发生了什么。发送后正文和可选联系方式会先到 PostHog，再公开到 GitHub；邮箱不会公开。")
           : t("一句话就够。运行环境会自动附上，不包含视频内容与 API 密钥。发送后正文和可选联系方式会先到 PostHog，再公开到 GitHub；邮箱不会公开。")
-      }
-      footer={
+  const footer = (
         <>
           <div style={{ display: 'flex', gap: 4 }}>
             <Btn variant="text" size="sm" onClick={() => openExternal(category === 'bug' ? FEEDBACK_ISSUES_URL : FEEDBACK_DISCUSSIONS_URL)}>GitHub <Icon.External size={12} /></Btn>
           </div>
           <div className="right">
-            <Btn size="sm" onClick={handleClose}>{t("取消")}</Btn>
+            <Btn size="sm" onClick={handleClose}>{inline ? t('清空') : t("取消")}</Btn>
             <Btn variant="cta" size="sm" style={{ height: 32, fontSize: 13, padding: '0 16px' }} loading={sending} onClick={handleSend}>{t("发送")}</Btn>
           </div>
         </>
-      }
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+  )
+  const content = (
+      <div className="stitch-feedback-form">
         <Segmented
           size="sm"
           ariaLabel={t("反馈类型")}
@@ -119,7 +124,8 @@ const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context 
         />
         <textarea
           className="ac-input ac-textarea"
-          autoFocus
+          autoFocus={!inline}
+          aria-label={t('反馈')}
           placeholder={
             category === 'bug'
               ? t("发生了什么？做了哪一步、预期是什么、实际看到什么。")
@@ -136,20 +142,35 @@ const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onClose, context 
             {fullContext.error_message}
           </div>
         )}
-        <input
-          className="ac-input"
-          placeholder={t("联系方式（可选，邮箱，只经 PostHog 送达，不会公开）")}
-          value={contact}
-          onChange={(e) => setContact(e.target.value)}
-        />
+        <div className="stitch-feedback-meta">
+          <input
+            className="ac-input"
+            aria-label={t("联系方式（可选，邮箱，只经 PostHog 送达，不会公开）")}
+            placeholder={t("联系方式（可选，邮箱，只经 PostHog 送达，不会公开）")}
+            value={contact}
+            onChange={(e) => setContact(e.target.value)}
+          />
+          <div className="ac-context" title={t("将随反馈一起发送的上下文")}>
+            {ctxChips.map((c) => <span key={c}>{c}</span>)}
+            <span>{t("发送后会先到 PostHog，再公开到 GitHub；邮箱不会公开。")}</span>
+          </div>
+        </div>
         <p className="ac-note">
           {t("内容和联系方式会发送给开发者，用于回复和创建 GitHub Issue。")}
         </p>
-        <div className="ac-context" title={t("将随反馈一起发送的上下文")}>
-          {ctxChips.map((c) => <span key={c}>{c}</span>)}
-          <span>{t("发送后会先到 PostHog，再公开到 GitHub；邮箱不会公开。")}</span>
-        </div>
       </div>
+  )
+  if (inline) return (
+    <div onFocusCapture={() => { if (!open) onActivate?.() }} onMouseDownCapture={() => { if (!open) onActivate?.() }}>
+      <Section title={title} description={description}>
+        {content}
+        <div className="ac-dialog-foot stitch-feedback-footer">{footer}</div>
+      </Section>
+    </div>
+  )
+  return (
+    <Dialog open={open} onClose={handleClose} title={title} description={description} footer={footer}>
+      {content}
     </Dialog>
   )
 }

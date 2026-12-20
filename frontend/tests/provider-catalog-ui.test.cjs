@@ -39,7 +39,7 @@ const Catalog = loadTs('ProviderCatalog.tsx', {
   '../../ui': ui,
 }).default
 
-test('catalog renders recommended / popular / local and keeps more collapsed', () => {
+test('catalog renders every provider group without hiding more providers', () => {
   const opened = []
   const tree = Catalog({
     settings, query: '', filter: 'all', moreOpen: false, selectedId: null, asrReady: { whisper: true },
@@ -55,11 +55,9 @@ test('catalog renders recommended / popular / local and keeps more collapsed', (
   assert.ok(cards.some(node => node.props['data-provider-id'] === 'api88'))
   assert.ok(cards.some(node => node.props['data-provider-id'] === 'deepseek'))
   assert.ok(cards.some(node => node.props['data-provider-id'] === 'whisper'))
-  assert.equal(cards.some(node => node.props['data-provider-id'] === 'openrouter'), false)
-  const moreBtn = nodes.find(node => node.props && node.props.className === 'ac-provider-more')
-  assert.ok(moreBtn)
-  assert.equal(moreBtn.props['aria-expanded'], false)
-  assert.match(textOf(moreBtn), /settings\.providers\.group\.more|更多服务商/)
+  assert.ok(cards.some(node => node.props['data-provider-id'] === 'openrouter'))
+  const moreGroup = nodes.find(node => node.props && node.props['data-provider-group'] === 'more')
+  assert.match(textOf(moreGroup), /settings\.providers\.group\.more|更多服务商/)
 
   const whisper = cards.find(node => node.props['data-provider-id'] === 'whisper')
   assert.match(textOf(whisper), /settings\.providers\.available/)

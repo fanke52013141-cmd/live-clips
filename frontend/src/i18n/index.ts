@@ -21,6 +21,12 @@ export const localeTags = { zh: 'zh-CN', en: 'en', ja: 'ja', ko: 'ko', es: 'es',
 export { readPreference } from './language'
 
 let currentPreference: LanguagePreference = readPreference()
+const preferenceListeners = new Set<() => void>()
+export const getLanguagePreference = () => currentPreference
+export const subscribeLanguagePreference = (listener: () => void) => {
+  preferenceListeners.add(listener)
+  return () => { preferenceListeners.delete(listener) }
+}
 
 void i18n.use(initReactI18next).init({
   resources: { zh: { translation: zh }, en: { translation: en }, ja: { translation: ja }, ko: { translation: ko }, es: { translation: es }, pt: { translation: pt }, ru: { translation: ru }, fr: { translation: fr } },
@@ -43,6 +49,7 @@ i18n.on('languageChanged', updateDocument)
 export async function setLanguage(preference: LanguagePreference) {
   currentPreference = preference
   try { localStorage.setItem(LANGUAGE_STORAGE_KEY, preference) } catch { /* Private/restricted storage: selection still works for this session. */ }
+  preferenceListeners.forEach(listener => listener())
   await i18n.changeLanguage(resolveLanguage(preference, navigator.languages))
 }
 window.addEventListener('languagechange', () => {

@@ -73,13 +73,6 @@ test('search matches display names and capability filter hides other types', () 
   assert.equal(view.filterCatalog('没有这家', 'all').length, 0)
 })
 
-test('more stays collapsed until search or a capability filter is on', () => {
-  assert.equal(view.shouldExpandMore('', 'all', 22), false)
-  assert.equal(view.shouldExpandMore('groq', 'all', 1), true)
-  assert.equal(view.shouldExpandMore('', 'language', 20), true)
-  assert.equal(view.shouldExpandMore('x', 'all', 0), false)
-})
-
 test('unconnected presets stay visible and point at configure / compatible / guide', () => {
   const settings = blank()
   const unconnected = view.catalogProviders().filter(row => !view.isCatalogConnected(settings, row))

@@ -119,7 +119,6 @@ export default function AIModelSettings({ requestedSection, requestedProvider = 
   const asrReady = useLocalAsrReady(settings)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<CapabilityFilter>('all')
-  const [moreOpen, setMoreOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(() => catalogPreset(requestedProvider)?.id || null)
   const selected = catalogPreset(selectedId)
   const customSelected = settings?.connections.find(connection => connection.id === customConnectionId(selectedId))
@@ -229,20 +228,18 @@ export default function AIModelSettings({ requestedSection, requestedProvider = 
           settings={settings}
           query={query}
           filter={filter}
-          moreOpen={moreOpen}
           selectedId={selectedId}
           asrReady={asrReady}
           onQuery={setQuery}
           onFilter={setFilter}
-          onToggleMore={() => setMoreOpen(open => !open)}
           onOpen={openProvider}
           onAdd={() => setCustomOpen(true)}
         />
-        <details className="ac-disclosure ac-model-section"><summary>{t('高级')}</summary>
+        <section className="ac-disclosure ac-model-section stitch-model-advanced"><h3>{t('高级')}</h3>
           <Row label={t('文本分块大小')}><input aria-label={t('文本分块大小')} className="ac-input" type="number" min={1000} max={10000} step={500} value={settings.chunk_size} onChange={e => m.update({ chunk_size: Number(e.target.value) })} /></Row>
           <Row label={t('最低评分阈值')}><input aria-label={t('最低评分阈值')} className="ac-input" type="number" min={.1} max={1} step={.05} value={settings.min_score_threshold} onChange={e => m.update({ min_score_threshold: Number(e.target.value) })} /></Row>
           <Row label={t('每个合集最多切片')}><input aria-label={t('每个合集最多切片')} className="ac-input" type="number" min={1} max={20} value={settings.max_clips_per_collection} onChange={e => m.update({ max_clips_per_collection: Number(e.target.value) })} /></Row>
-        </details>
+        </section>
       </>}
     </fieldset>
     {settings.analysis && settings.model_substitutions?.filter(item => item.purpose === 'analysis' && item.saved_model === settings.analysis?.model).map(item => (

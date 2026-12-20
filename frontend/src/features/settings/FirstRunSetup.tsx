@@ -134,7 +134,8 @@ export default function FirstRunSetup({ onStatus, openRequest = 0 }: { onStatus?
     </div>}>
     <ConfigProvider theme={{ token: { zIndexPopupBase: 1300 } }}>
       <div className="ac-setup-dialog ac-ai-settings">
-        {connecting && main ? <>
+        {connecting && main ? <div className="stitch-setup-connection">
+          <h3>{main.name || (choice === 'other' ? otherName : PROVIDERS[firstRunSponsor(choice)!].short)}</h3>
           <div className="ac-rows">
             <ProviderFields connection={main} hideProvider placement="home_setup"
               keyHint={m.keyHints[main.id]}
@@ -142,7 +143,7 @@ export default function FirstRunSetup({ onStatus, openRequest = 0 }: { onStatus?
           </div>
           {m.error && <p className="studio-error" role="alert">{m.error}</p>}
           <div className="ac-setup-status"><StatusDot tone={fetching ? 'accent' : model ? 'ok' : 'muted'} label={status} /></div>
-        </> : <>
+        </div> : <>
           <div className="ac-choice-list" role="radiogroup" aria-label={t('选择 AI 服务商')}>
             {FIRST_RUN_CHOICES.map(id => {
               const copy = OPTION_COPY[id]

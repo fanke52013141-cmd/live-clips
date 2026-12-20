@@ -83,10 +83,6 @@ export function groupCatalog(presets: ProviderPreset[]): Record<ProviderGroupId,
   return groups
 }
 
-export function shouldExpandMore(query: string, filter: CapabilityFilter, moreCount: number): boolean {
-  return moreCount > 0 && (!!query.trim() || filter !== 'all')
-}
-
 export function initialLetter(preset: ProviderPreset): string {
   const name = (preset.short_name || preset.display_name).trim()
   return (name.charAt(0) || '?').toUpperCase()

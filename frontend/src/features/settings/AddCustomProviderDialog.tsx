@@ -132,7 +132,7 @@ export default function AddCustomProviderDialog({
   const models = visibleModels(draft, search)
   const issue = draftIssue(draft)
 
-  return <Dialog open={open} onClose={close} title={t('添加自定义服务商')}
+  return <Dialog open={open} onClose={close} title={<><span className="stitch-provider-dialog-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="m7 7 3 3m7-3-3 3m-4 4-3 3m7-3 3 3"/></svg></span>{t('添加自定义服务商')}</>}
     description={t('填写 OpenAI 兼容的接口地址和密钥，即可拉取或手动添加模型。')}
     footer={<div className="ac-setup-foot">
       <Btn size="sm" onClick={close}>{t('取消')}</Btn>

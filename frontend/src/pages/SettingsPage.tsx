@@ -9,6 +9,7 @@ import AIModelSettings from '../features/settings/AIModelSettings'
 import OutputBrandingSetting from '../features/settings/OutputBrandingSetting'
 import OutputCaptionsSetting from '../features/settings/OutputCaptionsSetting'
 import FeedbackDialog from '../components/FeedbackDialog'
+import LanguageGrid from '../components/LanguageGrid'
 import PublishSettings from '../components/PublishSettings'
 import { isDesktopMode } from '../utils/desktopMode'
 import { openExternalLink } from '../utils/externalLinks'
@@ -60,9 +61,10 @@ const SettingsPage: React.FC = () => {
     trackExperience('settings_section_viewed', { section: active, entry_source: location.state?.settingsEntry === 'home_setup' ? 'home_setup' : 'direct' })
   }, [active])
   useEffect(() => { setActive(initialSection) }, [initialSection])
+  useEffect(() => { if (active !== 'feedback') setFeedbackOpen(false) }, [active])
   return (
-    <div className="ac-page">
-      <header>
+    <div className="ac-page stitch-settings">
+      <header className="stitch-settings-header">
         {/* 与详情页一致：页内返回，不依赖顶栏 logo */}
         <button className="ac-back" onClick={() => navigate('/')}>
           <Icon.Back />{t("项目")}</button>
@@ -74,7 +76,7 @@ const SettingsPage: React.FC = () => {
         </div>
       </header>
 
-      <div className="ac-settings" style={{ marginTop: 36 }}>
+      <div className="ac-settings" style={{ marginTop: 24 }}>
         <nav className="ac-settings-nav" aria-label={t("设置分类")}>
           {NAV.map((n) => (
             <button key={n.key} aria-current={active === n.key} onClick={() => navigate(`/settings?section=${n.key}`, { replace: true })}>{n.label}</button>
@@ -95,12 +97,11 @@ const SettingsPage: React.FC = () => {
 
           {/* ---------------- 反馈 ---------------- */}
           {active === 'feedback' && (
-            <Section title={t("反馈")} description={t("哪里不对、想要什么，直接说。运行环境会自动附上，不含视频内容与 API 密钥。发送后正文和可选联系方式会先到 PostHog，再公开到 GitHub；邮箱不会公开。")}>
+            <div className="stitch-feedback-settings">
+            <FeedbackDialog inline open={feedbackOpen} onActivate={() => setFeedbackOpen(true)} onClose={() => setFeedbackOpen(false)} context={{ source: 'settings' }} />
+            <LanguageGrid />
+            <Section title={t("反馈")}>
               <div className="ac-rows">
-                <Row label={t("发送反馈")} hint={t("在应用内写一句话即可。会先经 PostHog 送达；故障进 GitHub Issue，想法进 Discussions。")}>
-                  <Btn variant="cta" size="sm" style={{ height: 32, fontSize: 13, padding: '0 16px' }} onClick={() => setFeedbackOpen(true)}>
-                    <Icon.Chat size={13} />{t("写反馈")}</Btn>
-                </Row>
                 <Row label={t("出了问题")} hint={t("版本、平台和模型写在 Issue 里，方便复现。")}>
                   <Btn size="sm" onClick={() => openExternalLink(FEEDBACK_ISSUES_URL)}>{t("报告问题")}<Icon.External size={12} /></Btn>
                 </Row>
@@ -112,11 +113,11 @@ const SettingsPage: React.FC = () => {
                 </Row>
               </div>
             </Section>
+            </div>
           )}
         </div>
       </div>
 
-      <FeedbackDialog open={feedbackOpen} onClose={() => setFeedbackOpen(false)} context={{ source: 'settings' }} />
     </div>
   )
 }
@@ -221,7 +222,8 @@ const AppSection: React.FC<{ analyticsOn: boolean; onAnalyticsChange: (on: boole
           : t('桌面应用可检查 GitHub Release 上的更新。')
 
   return (
-    <Section title={t("应用")} description={t("外观、启动与隐私。")}>
+    <div className="stitch-app-preferences">
+    <Section title={t('外观与启动')}>
       <div className="ac-rows">
         <Row label={t("外观")} hint={t("首次启动跟随系统。")}>
           <Segmented size="sm" ariaLabel={t("外观")} value={theme} onChange={setTheme} options={[{ value: 'light', label: t("浅色") }, { value: 'dark', label: t("深色") }]} />
@@ -232,8 +234,6 @@ const AppSection: React.FC<{ analyticsOn: boolean; onAnalyticsChange: (on: boole
         <Row label={t("制作时阻止电脑休眠")} hint={t("制作期间保持系统唤醒（允许息屏）。关闭后电脑可按系统计划休眠。")}>
           <Switch checked={keepAwake} onChange={toggleKeepAwake} />
         </Row>
-        <OutputBrandingSetting />
-        <OutputCaptionsSetting />
         {(desktop || appUpdate.preview) && (
           <>
             <Row label={t('版本')} hint={versionHint}>
@@ -252,6 +252,16 @@ const AppSection: React.FC<{ analyticsOn: boolean; onAnalyticsChange: (on: boole
             </Row>
           </>
         )}
+      </div>
+    </Section>
+    <Section title={t('成片默认行为')}>
+      <div className="ac-rows">
+        <OutputBrandingSetting />
+        <OutputCaptionsSetting />
+      </div>
+    </Section>
+    <Section title={t('诊断与隐私')}>
+      <div className="ac-rows">
         <Row label={t("匿名使用统计")} hint={t("只采集功能使用、出片成功 / 失败等匿名事件，不含视频内容、字幕文本或 API 密钥。关闭后仍可在反馈里主动发送。")}>
           <Switch checked={analyticsOn} onChange={onAnalyticsChange} />
         </Row>
@@ -259,11 +269,12 @@ const AppSection: React.FC<{ analyticsOn: boolean; onAnalyticsChange: (on: boole
           <Switch checked={crashOn} onChange={toggleCrashReports} />
         </Row>
       </div>
-      <div style={{ marginTop: 'var(--ac-space-3xl)' }}>
+    </Section>
+      <div>
         <ImportPreferenceSettings />
         {flagOverridesVisible() && <FlagOverrides />}
       </div>
-    </Section>
+    </div>
   )
 }
 

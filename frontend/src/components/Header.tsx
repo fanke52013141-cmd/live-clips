@@ -18,6 +18,16 @@ const Header: React.FC = () => {
   const navigate = useNavigate()
   const location = useLocation()
   const isSettings = location.pathname === '/settings'
+  const path = location.pathname
+  const contextLabel = isSettings ? '系统设置'
+    : path.startsWith('/import/') ? '确认要做什么'
+      : path.includes('/publish') || path.startsWith('/studio/compliance') ? '发布'
+        : path.includes('/studio/') && path.startsWith('/project/') ? '编辑'
+          : path.startsWith('/studio/transcript') ? '字幕'
+            : path.startsWith('/studio/render') ? '渲染成片'
+              : path.startsWith('/studio/review') ? '候选审核'
+                : path.startsWith('/project/') ? '项目详情'
+                  : '专业剪辑台'
   const { theme, toggleTheme } = useTheme()
   const appUpdate = useAppUpdate()
   const updatePending = appUpdate.phase === 'downloading' || appUpdate.phase === 'ready' || appUpdate.phase === 'failed' || appUpdate.phase === 'restarting'
@@ -26,18 +36,17 @@ const Header: React.FC = () => {
   return (
     <AntHeader
       style={{
-        padding: '0 clamp(12px, 4vw, 56px)',
+        padding: '0 24px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        height: '72px',
+        height: '56px',
         lineHeight: 'normal',
         overflow: 'visible',
         position: 'sticky',
         top: 0,
         zIndex: 1000,
-        backdropFilter: 'blur(10px)',
-        background: 'color-mix(in srgb, var(--ac-bg) 78%, transparent)',
+        background: 'var(--ac-card)',
         borderBottom: '1px solid var(--ac-line-2)',
       }}
     >
@@ -49,8 +58,8 @@ const Header: React.FC = () => {
         <span
           aria-hidden
           style={{
-            width: '28px', height: '28px', borderRadius: '50%',
-            background: 'var(--ac-ink)', color: 'var(--ac-cta-fg)',
+            width: '28px', height: '28px', borderRadius: '4px',
+            background: 'var(--ac-primary)', color: '#18181B', border: '1px solid var(--ac-border-purple)',
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
             fontSize: '13px', fontWeight: 700, letterSpacing: '-0.5px',
           }}
@@ -60,7 +69,7 @@ const Header: React.FC = () => {
         <span
           style={{
             fontFamily: 'var(--ac-font-sans)',
-            fontSize: '19px',
+            fontSize: '16px',
             fontWeight: 700,
             color: 'var(--ac-ink)',
             letterSpacing: '-0.02em',
@@ -68,6 +77,7 @@ const Header: React.FC = () => {
         >
           AutoClip
         </span>
+        <span className="stitch-header-context">{t(contextLabel)}</span>
       </div>
 
       {/* Right side */}
@@ -117,9 +127,9 @@ const Header: React.FC = () => {
           style={{
             color: 'var(--ac-sub)',
             border: '1px solid var(--ac-line)',
-            borderRadius: '999px',
-            width: '36px',
-            height: '36px',
+            borderRadius: '4px',
+            width: '32px',
+            height: '32px',
             padding: 0,
             background: 'var(--ac-card)',
           }}
@@ -131,9 +141,9 @@ const Header: React.FC = () => {
           aria-current={isSettings ? 'page' : undefined}
           style={{
             color: isSettings ? 'var(--ac-accent)' : 'var(--ac-cta-fg)',
-            borderRadius: '999px',
-            height: '40px',
-            padding: '0 18px',
+            borderRadius: '4px',
+            height: '32px',
+            padding: '0 12px',
             fontWeight: 500,
             background: isSettings ? 'var(--ac-sel)' : 'var(--ac-cta-bg)',
           }}

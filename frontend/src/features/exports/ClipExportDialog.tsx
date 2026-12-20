@@ -40,6 +40,7 @@ export function ClipExportDialog({ open, onClose, projectId, clipId }: Props) {
         </div>
       }
     >
+      <div className="stitch-clip-export-options">
       <Row label={t("平台")} hint={t("画幅与时长按平台规格")}>
         <Segmented
           size="sm"
@@ -71,6 +72,7 @@ export function ClipExportDialog({ open, onClose, projectId, clipId }: Props) {
           {t("已完成")}{result.warnings?.length ? ` · ${result.warnings.join('；')}` : ''}
         </p>
       )}
+      </div>
     </Dialog>
   )
 }

@@ -5,7 +5,7 @@ const { runInSandbox } = require('./vm-sandbox.cjs')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
 
-function render(automatic, phase, status = 'running', buttons = [], calls = [], errorCode, failureStage, error = 'failure', message = 'screening') {
+function render(automatic, phase, status = 'running', buttons = [], calls = [], errorCode, failureStage, error = 'failure', message = 'screening', projectStatus = 'processing') {
   const workspace = {
     analysis: { status, phase, message, error, error_code: errorCode, failure_stage: failureStage },
     generation: generationOverride.value || (automatic ? { auto_start: true, status: status === 'failed' ? 'failed' : 'screening' } : null),
@@ -69,7 +69,7 @@ function render(automatic, phase, status = 'running', buttons = [], calls = [], 
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, { exports: exportsObject, require: moduleRequire, URLSearchParams })
   return renderToStaticMarkup(React.createElement(exportsObject.default, {
-    project: { id: 'test', status: 'processing', settings: { smart_import: {} }, clips: [], collections: [] },
+    project: { id: 'test', status: projectStatus, settings: { smart_import: {} }, clips: [], collections: [] },
     onCreateCollection() {}, onReload() {},
   }))
 }
@@ -86,6 +86,18 @@ const navigations = []
 const generationOverride = { value: null }
 const attemptsOverride = { value: null }
 const routeSearch = { value: '' }
+
+test('completed manual projects use the source workbench while failures and automatic runs retain their layout', () => {
+  const completedManual = render(false, 'production', 'completed', [], [], undefined, undefined, '', '', 'completed')
+  assert.match(completedManual, /stitch-source-workbench is-split/)
+  assert.match(completedManual, /stitch-source-player/)
+  assert.match(completedManual, /stitch-source-segments/)
+  const failedManual = render(false, 'production', 'failed', [], [], undefined, undefined, 'failure', '', 'completed')
+  assert.doesNotMatch(failedManual, /stitch-source-workbench is-split/)
+  assert.match(failedManual, /这次制作未完成/)
+  const automatic = render(true, 'production', 'completed', [], [], undefined, undefined, '', '', 'completed')
+  assert.doesNotMatch(automatic, /stitch-source-workbench is-split/)
+})
 
 test('automatic screening never asks for a manual confirmation', () => {
   assert.doesNotMatch(render(true, 'screening'), /识别完成后，请确认要制作的类型/)
@@ -386,6 +398,8 @@ test('running production shows a stage progress bar, not only spinner text', () 
   assert.match(html, /\d+%/)
   assert.match(html, /模型步骤最多约 20 分钟/)
   assert.match(html, /进度为估算，以阶段为准/)
+  assert.ok(html.indexOf('studio-processing') < html.indexOf('<section'), 'progress appears before the results section')
+  assert.match(html, /class="stitch-progress-facts"/)
   assert.doesNotMatch(html, /class="spin"/)
 })
 

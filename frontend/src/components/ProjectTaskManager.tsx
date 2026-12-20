@@ -1,275 +1,107 @@
-import { t, getLocale } from '../i18n'
+import { useState } from 'react'
+import { Button, Modal, Pagination, Progress, message } from 'antd'
+import { ExclamationCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import React, { useState } from 'react'
-import { Card, Table, Tag, Progress, Space, Typography, Button, Modal, message, Row, Col, Statistic } from 'antd'
-import { ReloadOutlined, EyeOutlined, ExclamationCircleOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined } from '@ant-design/icons'
-import { useTaskStatus } from '../hooks/useTaskStatus'
-import { TaskStatus as TaskStatusType } from '../hooks/useTaskStatus'
-
-const { Text } = Typography
-const { confirm } = Modal
+import { getLocale, t } from '../i18n'
+import { useTaskStatus, type TaskStatus } from '../hooks/useTaskStatus'
 
 interface ProjectTaskManagerProps {
   projectId: string
   projectName?: string
 }
 
-export const ProjectTaskManager: React.FC<ProjectTaskManagerProps> = ({ 
-  projectId
-}) => {
+function statusLabel(status: TaskStatus['status']) {
+  switch (status) {
+    case 'completed': return t('已完成')
+    case 'running': return t('执行中')
+    case 'failed': return t('失败')
+    case 'pending': return t('等待中')
+    case 'cancelled': return t('已取消')
+    default: return status
+  }
+}
+
+export const ProjectTaskManager: React.FC<ProjectTaskManagerProps> = ({ projectId }) => {
   useTranslation()
   const { tasks, loading, loadProjectTasks } = useTaskStatus()
-  const [selectedTask, setSelectedTask] = useState<TaskStatusType | null>(null)
-  const [taskDetailVisible, setTaskDetailVisible] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [page, setPage] = useState(1)
+  const projectTasks = tasks.filter(task => task.project_id === projectId)
+  const activeTasks = projectTasks.filter(task => task.status === 'running' || task.status === 'pending')
+  const completedTasks = projectTasks.filter(task => task.status === 'completed')
+  const failedTasks = projectTasks.filter(task => task.status === 'failed')
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(projectTasks.length / 5)))
+  const visibleTasks = projectTasks.slice((currentPage - 1) * 5, currentPage * 5)
+  const selectedTask = projectTasks.find(task => task.id === selectedId) || visibleTasks[0]
 
-  // 获取当前项目的任务
-  const allTasks = tasks || []
-  const projectTasks = allTasks.filter((task: TaskStatusType) => task.project_id === projectId)
-  const activeTasks = projectTasks.filter((task: TaskStatusType) => 
-    task.status === 'running' || task.status === 'pending'
-  )
-  const completedTasks = projectTasks.filter((task: TaskStatusType) => task.status === 'completed')
-  const failedTasks = projectTasks.filter((task: TaskStatusType) => task.status === 'failed')
-
-  // 刷新任务列表
   const handleRefresh = () => {
     loadProjectTasks(projectId)
-    message.success(t("任务列表已刷新"))
+    message.success(t('任务列表已刷新'))
   }
 
-  // 查看任务详情
-  const handleViewTask = (task: TaskStatusType) => {
-    setSelectedTask(task)
-    setTaskDetailVisible(true)
-  }
-
-  // 删除任务
   const handleDeleteTask = (taskId: string) => {
-    confirm({
-      title: t("确认删除"),
+    Modal.confirm({
+      title: t('确认删除'),
       icon: <ExclamationCircleOutlined />,
-      content: t("确定要删除这个任务吗？删除后无法恢复。"),
-      okText: t("删除"),
+      content: t('确定要删除这个任务吗？删除后无法恢复。'),
+      okText: t('删除'),
       okType: 'danger',
-      cancelText: t("取消"),
-      onOk() {
-        message.success(t("任务已删除: {{value1}}", { value1: taskId }))
-      }
+      cancelText: t('取消'),
+      onOk() { message.success(t('任务已删除: {{value1}}', { value1: taskId })) },
     })
   }
 
-  // 获取状态图标
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'completed':
-        return <CheckCircleOutlined style={{ color: '#52c41a' }} />
-      case 'running':
-        return <ClockCircleOutlined style={{ color: '#1890ff' }} />
-      case 'failed':
-        return <CloseCircleOutlined style={{ color: '#ff4d4f' }} />
-      case 'pending':
-        return <ClockCircleOutlined style={{ color: '#faad14' }} />
-      default:
-        return <ClockCircleOutlined style={{ color: '#d9d9d9' }} />
-    }
-  }
-
-  // 表格列定义
-  const columns = [
-    {
-      title: t("任务名称"),
-      dataIndex: 'name',
-      key: 'name',
-      render: (text: string, record: TaskStatusType) => (
-        <Space>
-          {getStatusIcon(record.status)}
-          <Text strong>{text}</Text>
-        </Space>
-      )
-    },
-    {
-      title: t("状态"),
-      dataIndex: 'status',
-      key: 'status',
-      render: (status: string) => (
-        <Tag color={status === 'completed' ? 'success' : status === 'running' ? 'processing' : status === 'failed' ? 'error' : status === 'pending' ? 'warning' : 'default'}>
-          {status === 'completed' ? t("已完成") :
-           status === 'running' ? t("执行中") :
-           status === 'failed' ? t("失败") :
-           status === 'pending' ? t("等待中") : status}
-        </Tag>
-      )
-    },
-    {
-      title: t("进度"),
-      dataIndex: 'progress',
-      key: 'progress',
-      render: (progress: number, record: TaskStatusType) => (
-        <Progress 
-          percent={Math.round(progress)} 
-          size="small"
-          status={record.status === 'failed' ? 'exception' : 'normal'}
-        />
-      )
-    },
-    {
-      title: t("当前步骤"),
-      dataIndex: 'current_step',
-      key: 'current_step',
-      render: (step: string) => step || '-'
-    },
-    {
-      title: t("创建时间"),
-      dataIndex: 'created_at',
-      key: 'created_at',
-      render: (timestamp: string) => (
-        <Text type="secondary">
-          {new Date(timestamp).toLocaleString(getLocale())}
-        </Text>
-      )
-    },
-    {
-      title: t("操作"),
-      key: 'actions',
-      width: 120,
-      render: (_: any, record: TaskStatusType) => (
-        <Space size="small">
-          <Button
-            type="text"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => handleViewTask(record)}
-            title={t("查看详情")}
-          />
-          <Button
-            type="text"
-            size="small"
-            icon={<ExclamationCircleOutlined />}
-            onClick={() => handleDeleteTask(record.id)}
-            title={t("删除任务")}
-            danger
-          />
-        </Space>
-      )
-    }
-  ]
-
-  if (projectTasks.length === 0) {
-    return (
-      <Card title={t("任务管理")} size="small">
-        <div style={{ textAlign: 'center', padding: '20px' }}>
-          <Text type="secondary">{t("该项目暂无任务记录")}</Text>
-        </div>
-      </Card>
-    )
-  }
-
   return (
-    <Card 
-      title={
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span>{t("任务管理")}</span>
-          <Button 
-            type="primary" 
-            size="small"
-            icon={<ReloadOutlined />}
-            onClick={handleRefresh}
-            loading={loading}
-          >{t("刷新")}</Button>
-        </div>
-      }
-      size="small"
-    >
-      {/* 任务统计 */}
-      <Row gutter={16} style={{ marginBottom: '16px' }}>
-        <Col span={6}>
-          <Statistic
-            title={t("总任务数")}
-            value={projectTasks.length}
-            prefix={<ClockCircleOutlined />}
-          />
-        </Col>
-        <Col span={6}>
-          <Statistic
-            title={t("活跃任务")}
-            value={activeTasks.length}
-            valueStyle={{ color: '#1890ff' }}
-            prefix={<ClockCircleOutlined />}
-          />
-        </Col>
-        <Col span={6}>
-          <Statistic
-            title={t("已完成")}
-            value={completedTasks.length}
-            valueStyle={{ color: '#52c41a' }}
-            prefix={<CheckCircleOutlined />}
-          />
-        </Col>
-        <Col span={6}>
-          <Statistic
-            title={t("失败任务")}
-            value={failedTasks.length}
-            valueStyle={{ color: '#ff4d4f' }}
-            prefix={<CloseCircleOutlined />}
-          />
-        </Col>
-      </Row>
-
-      {/* 活跃任务 */}
-      {activeTasks.length > 0 && (
-        <Card 
-          size="small" 
-          style={{ marginBottom: '16px' }}
-          title={t("活跃任务 ({{value1}})", { value1: activeTasks.length })}
-        >
-          <Space wrap>
-            {activeTasks.map((task: TaskStatusType) => (
-              <div key={task.id} style={{ marginBottom: '8px' }}>
-                <Text>{task.message || task.id}</Text>
-                <Progress percent={task.progress} size="small" />
+    <section className="stitch-task-manager">
+      <div className="stitch-task-heading">
+        <h2>{t('任务管理')}</h2>
+        <Button type="primary" icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>{t('刷新')}</Button>
+      </div>
+      {projectTasks.length === 0 ? (
+        <div className="stitch-task-empty">{t('该项目暂无任务记录')}</div>
+      ) : (
+        <>
+          <div className="stitch-task-metrics">
+            {[
+              [t('总任务数'), projectTasks.length, 'total'],
+              [t('活跃任务'), activeTasks.length, 'active'],
+              [t('已完成'), completedTasks.length, 'completed'],
+              [t('失败任务'), failedTasks.length, 'failed'],
+            ].map(([label, value, tone]) => (
+              <div className={`stitch-task-metric is-${tone}`} key={label}>
+                <span>{label}</span><strong>{value}</strong>
               </div>
             ))}
-          </Space>
-        </Card>
-      )}
-
-      {/* 任务列表 */}
-      <Table
-        columns={columns}
-        dataSource={projectTasks}
-        rowKey="id"
-        pagination={{
-          pageSize: 5,
-          showSizeChanger: false,
-          showTotal: (total, range) => 
-            t("第 {{value1}}-{{value2}} 条，共 {{value3}} 条", { value1: range[0], value2: range[1], value3: total })
-        }}
-        size="small"
-        loading={loading}
-      />
-
-      {/* 任务详情弹窗 */}
-      <Modal
-        title={t("任务详情")}
-        open={taskDetailVisible}
-        onCancel={() => setTaskDetailVisible(false)}
-        footer={[
-          <Button key="close" onClick={() => setTaskDetailVisible(false)}>{t("关闭")}</Button>
-        ]}
-        width={800}
-      >
-        {selectedTask && (
-          <div>
-            <Text>{t("任务ID:")}{selectedTask.id}</Text>
-            <br />
-            <Text>{t("状态:")}{selectedTask.status}</Text>
-            <br />
-            <Text>{t("进度:")}{selectedTask.progress}%</Text>
-            <br />
-            <Text>{t("消息:")}{selectedTask.message}</Text>
           </div>
-        )}
-      </Modal>
-    </Card>
+          <div className="stitch-task-layout">
+            <section className="stitch-task-panel">
+              <header><h3>{t('任务管理')}</h3><span>{t('第 {{value1}}-{{value2}} 条，共 {{value3}} 条', { value1: (currentPage - 1) * 5 + 1, value2: Math.min(currentPage * 5, projectTasks.length), value3: projectTasks.length })}</span></header>
+              <div className="stitch-task-list">
+                {visibleTasks.map(task => (
+                  <button type="button" key={task.id} className={`stitch-task-item${selectedTask?.id === task.id ? ' is-selected' : ''}`} onClick={() => setSelectedId(task.id)} aria-pressed={selectedTask?.id === task.id}>
+                    <span className="stitch-task-item-head"><strong>{task.message || task.id}</strong><span className={`stitch-task-status is-${task.status}`}>{statusLabel(task.status)} · {Math.round(task.progress)}%</span></span>
+                    <Progress percent={Math.round(task.progress)} showInfo={false} size="small" status={task.status === 'failed' ? 'exception' : 'normal'} />
+                    <span className="stitch-task-item-meta"><span>{task.id}</span><time>{task.updatedAt ? new Date(task.updatedAt).toLocaleString(getLocale()) : ''}</time></span>
+                  </button>
+                ))}
+              </div>
+              {projectTasks.length > 5 && <Pagination size="small" current={currentPage} pageSize={5} total={projectTasks.length} showSizeChanger={false} onChange={next => { setPage(next); setSelectedId(null) }} />}
+            </section>
+            {selectedTask && (
+              <section className="stitch-task-panel stitch-task-detail">
+                <header><h3>{t('任务详情')}</h3><span>{selectedTask.id}</span></header>
+                <div className="stitch-task-detail-stats">
+                  <div><span>{t('状态')}</span><strong>{statusLabel(selectedTask.status)}</strong></div>
+                  <div><span>{t('进度')}</span><strong>{Math.round(selectedTask.progress)}%</strong></div>
+                </div>
+                {selectedTask.message && <div className="stitch-task-message"><strong>{t('消息:')}</strong><p>{selectedTask.message}</p></div>}
+                {selectedTask.error && <div className="stitch-task-message is-error" role="alert">{selectedTask.error}</div>}
+                <div className="stitch-task-actions"><Button danger onClick={() => handleDeleteTask(selectedTask.id)}>{t('删除任务')}</Button></div>
+              </section>
+            )}
+          </div>
+        </>
+      )}
+    </section>
   )
 }

@@ -1,20 +1,19 @@
 import { Select } from 'antd'
 import { GlobalOutlined } from '@ant-design/icons'
-import { useState } from 'react'
+import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { languages, readPreference, setLanguage, t } from '../i18n'
+import { getLanguagePreference, languages, setLanguage, subscribeLanguagePreference, t } from '../i18n'
 import type { LanguagePreference } from '../i18n/language'
 
 export default function LanguageSelect() {
   useTranslation()
-  const [preference, setPreference] = useState(readPreference)
+  const preference = useSyncExternalStore(subscribeLanguagePreference, getLanguagePreference)
   return (
     <Select
       aria-label={t('界面语言')}
       title={t('界面语言')}
       value={preference}
       onChange={(value: LanguagePreference) => {
-        setPreference(value)
         void setLanguage(value)
       }}
       suffixIcon={<GlobalOutlined />}

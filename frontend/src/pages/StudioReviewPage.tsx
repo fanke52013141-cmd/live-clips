@@ -218,10 +218,11 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
   ]
 
   return (
-    <div style={{ padding: 16, maxWidth: 1200, margin: '0 auto' }}>
+    <div className="stitch-workbench stitch-workbench--review">
       {fromUpstream && <Alert type="info" showIcon style={{ marginBottom: 12 }}
         message="从 AutoClip 进入独立审核台" description="如原片已导入，请选择已有项目；否则新建项目并确认原片路径。不会自动复制或启动分析。" />}
-      <Space style={{ marginBottom: 12 }} wrap>
+      <section className="stitch-review-toolbar">
+      <Space wrap>
         <Select
           style={{ width: 280 }}
           placeholder="选择项目"
@@ -237,10 +238,11 @@ export default function StudioReviewPage({ pid, projects, refreshProjects }: Stu
             <Button danger disabled={!running} onClick={async () => {
               await studioApi.cancel(pid); void refresh()
             }}>取消</Button>
-            <StudioStageLinks current="review" pid={pid} />
           </>
         )}
       </Space>
+      {pid && <StudioStageLinks current="review" pid={pid} />}
+      </section>
 
       {(transcriptEngine.startsWith('mock') || task?.receipt?.mode === 'demo' || task?.receipt?.demo === true || clips0.some((c) => candidateOrigin(c) === 'demo')) && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}

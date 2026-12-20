@@ -5,7 +5,7 @@ import type { ProviderGroupId, ProviderPreset } from './providerPresets'
 import {
   CAPABILITY_FILTERS, CATALOG_GROUPS, type CapabilityFilter,
   connectKind, customCatalogId, displayNameOf, filterCatalog, groupCatalog, initialLetter,
-  isCatalogConfigured, isCatalogConnected, shouldExpandMore, unmatchedCompatibleConnections, type LocalAsrReady,
+  isCatalogConfigured, isCatalogConnected, unmatchedCompatibleConnections, type LocalAsrReady,
 } from './providerCatalogView'
 import { providerIcon } from './providerIcons'
 import ProviderQualityMarks from './providerQualityMarks'
@@ -125,24 +125,21 @@ function ProviderCard({
 }
 
 export default function ProviderCatalog({
-  settings, query, filter, moreOpen, selectedId, asrReady = {}, onQuery, onFilter, onToggleMore, onOpen, onAdd,
+  settings, query, filter, selectedId, asrReady = {}, onQuery, onFilter, onOpen, onAdd,
 }: {
   settings: ModelSettings
   query: string
   filter: CapabilityFilter
-  moreOpen: boolean
   selectedId?: string | null
   asrReady?: LocalAsrReady
   onQuery: (value: string) => void
   onFilter: (value: CapabilityFilter) => void
-  onToggleMore: () => void
   onOpen: (id: string) => void
   onAdd?: () => void
 }) {
   const visible = filterCatalog(query, filter)
   const groups = groupCatalog(visible)
   const customs = unmatchedCompatibleConnections(settings).filter(connection => matchesCustom(connection, query, filter))
-  const expandMore = moreOpen || shouldExpandMore(query, filter, groups.more.length)
   const empty = visible.length === 0 && customs.length === 0
   return (
     <div className="ac-provider-catalog" id="ai-model">
@@ -203,40 +200,6 @@ export default function ProviderCatalog({
       {CATALOG_GROUPS.map(group => {
         const rows = groups[group]
         if (!rows.length) return null
-        // OhMyGame models-settings.tsx 175–182：「更多服务商 (N)」是独立折叠条，默认收起，展开后才渲染列表。
-        if (group === 'more') {
-          return (
-            <section key={group} className="ac-provider-group" data-provider-group={group} data-expanded={expandMore ? '1' : '0'}>
-              <button
-                type="button"
-                className="ac-provider-more"
-                aria-expanded={expandMore}
-                aria-controls="ac-provider-more-list"
-                onClick={onToggleMore}
-              >
-                <span className="ac-provider-more-label">
-                  {t(GROUP_KEY[group])}
-                  <small>({rows.length})</small>
-                </span>
-                <svg className="ac-provider-more-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M6 9l6 6 6-6" /></svg>
-              </button>
-              {expandMore && (
-                <div id="ac-provider-more-list" className="ac-provider-grid">
-                  {rows.map(preset => (
-                    <ProviderCard
-                      key={preset.id}
-                      preset={preset}
-                      settings={settings}
-                      asrReady={asrReady}
-                      selected={selectedId === preset.id}
-                      onOpen={onOpen}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-          )
-        }
         return (
           <section key={group} className="ac-provider-group" data-provider-group={group}>
             <header className="ac-provider-group-head">

@@ -34,6 +34,7 @@ export default function FloatingAnchorNav({ items }: { items: AnchorItem[] }) {
   return (
     <nav
       aria-label="页面锚点"
+      className="stitch-anchor-nav"
       style={{
         position: 'fixed',
         right: 20,

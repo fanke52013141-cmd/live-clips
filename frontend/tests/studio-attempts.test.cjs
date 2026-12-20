@@ -373,7 +373,7 @@ async function mount(server, override = {}) {
     if (cache.has(file)) return cache.get(file)
     const exports = {}
     cache.set(file, exports)
-    const code = override[path.relative(SRC, file)] ?? fs.readFileSync(file, 'utf8')
+    const code = override[path.relative(SRC, file).split(path.sep).join('/')] ?? fs.readFileSync(file, 'utf8')
     const out = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }, fileName: file }).outputText
     runInSandbox(out, { exports, module: { exports }, window, document: window.document, localStorage: window.localStorage, console, Promise,
       setTimeout, clearTimeout, URL, URLSearchParams, AbortController, Event: window.Event, Date, Math, JSON,
@@ -389,7 +389,7 @@ async function mount(server, override = {}) {
           return { default: data, __esModule: true }
         }
         if (!id.startsWith('.')) throw new Error('Unexpected dependency: ' + id)
-        const abs = path.resolve(path.dirname(file), id), key = path.relative(SRC, abs)
+        const abs = path.resolve(path.dirname(file), id), key = path.relative(SRC, abs).split(path.sep).join('/')
         if (key in stubs) return stubs[key]
         const hit = ['.ts', '.tsx'].map(ext => abs + ext).find(f => fs.existsSync(f))
         if (!hit) throw new Error('Unresolved: ' + id)

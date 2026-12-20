@@ -23,7 +23,7 @@ export default function DraftResultCard({ projectId, draft, jobs, onEdit, onExpo
   const completed = state.completed
   const thumbnail = studioApi.thumbnail(projectId, draft.id, draft.revision, completed?.job_id)
   const [failedThumbnail, setFailedThumbnail] = useState('')
-  return <article className="ac-card">
+  return <article className="ac-card stitch-draft-card">
     <button className={`ac-card-thumb studio-thumb${completed ? " studio-thumb--exported" : ""}`} onClick={onEdit} aria-label={t('预览 {{title}}', { title: draft.title })}>
       {failedThumbnail === thumbnail ? <span className="studio-thumbnail-fallback">{t("缩略图暂不可用 · 点击查看")}</span> : <img key={thumbnail} src={thumbnail} alt="" loading="lazy" onError={() => setFailedThumbnail(thumbnail)} />}
       <span className="play">▷</span>

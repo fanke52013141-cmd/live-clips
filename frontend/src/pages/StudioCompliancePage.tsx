@@ -80,7 +80,7 @@ export default function StudioCompliancePage({ pid, projects }: StudioPageProps)
   const lic = report ? LICENSE_TAG[report.license.status] || { color: 'default', text: report.license.status } : null
 
   return (
-    <div style={{ padding: 16, display: 'grid', gap: 16 }}>
+    <div className="stitch-workbench">
       <StudioStageLinks current="compliance" pid={pid} />
       <Card size="small" title="合规与发布">
         <Space wrap>
@@ -96,7 +96,7 @@ export default function StudioCompliancePage({ pid, projects }: StudioPageProps)
           <Button disabled={!pid} loading={busy === 'report'} onClick={() => loadReport(pid, platform)}>
             刷新报告
           </Button>
-          <Button disabled={!pid} loading={busy === 'evidence'} onClick={doEvidence}>生成留证包</Button>
+          <Button type="primary" disabled={!pid} loading={busy === 'evidence'} onClick={doEvidence}>生成留证包</Button>
         </Space>
       </Card>
 
@@ -113,7 +113,9 @@ export default function StudioCompliancePage({ pid, projects }: StudioPageProps)
             </Descriptions.Item>
             <Descriptions.Item label="生成时间">{report.generated_at}</Descriptions.Item>
           </Descriptions>
-          <Table
+          {report.banned_words.hits.length === 0 ? (
+            <Alert className="stitch-compliance-clear" type="success" showIcon message="违禁词零命中" />
+          ) : <Table
             size="small" rowKey={(r) => `${r.field}-${r.word}-${r.pos}-${r.start_ms ?? ''}`}
             dataSource={report.banned_words.hits}
             pagination={{ pageSize: 8 }}
@@ -127,7 +129,7 @@ export default function StudioCompliancePage({ pid, projects }: StudioPageProps)
                 render: (_, r) => (r.start_ms != null ? `${fmtMs(r.start_ms)}–${fmtMs(r.end_ms)}` : '—'),
               },
             ]}
-          />
+          />}
           <Table
             size="small" rowKey="artifact_id" style={{ marginTop: 12 }}
             dataSource={report.artifacts} pagination={false}
@@ -169,6 +171,7 @@ export default function StudioCompliancePage({ pid, projects }: StudioPageProps)
         </Card>
       )}
 
+      <div className="stitch-compliance-exports">
       <Card size="small" title="平台导出包">
         <Space wrap>
           <Select
@@ -219,6 +222,7 @@ export default function StudioCompliancePage({ pid, projects }: StudioPageProps)
           </div>
         )}
       </Card>
+      </div>
     </div>
   )
 }

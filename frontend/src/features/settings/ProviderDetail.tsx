@@ -153,6 +153,7 @@ export default function ProviderDetail({
             )}
 
             {(kind === 'legacy' || kind === 'compatible') && connection && (
+              <div className="stitch-provider-fields">
               <ProviderFields
                 connection={connection}
                 hideProvider
@@ -161,9 +162,11 @@ export default function ProviderDetail({
                 onChoose={() => undefined}
                 onEdit={persistEdit}
               />
+              </div>
             )}
 
             {needsEndpoint && connection && (
+              <div className="stitch-provider-fields">
               <ProviderFields
                 connection={connection}
                 hideProvider
@@ -172,6 +175,7 @@ export default function ProviderDetail({
                 onChoose={() => undefined}
                 onEdit={persistEdit}
               />
+              </div>
             )}
 
             {kind === 'guide' && !needsEndpoint && (
@@ -306,8 +310,8 @@ function ModelGroups({ models, enabled: on, onToggle }: {
           </li>
         )
         return (
-          <details key={group.key} className="ac-provider-model-block" data-model-group={group.key} open={group.open || (!!onToggle && enabled > 0)}>
-            <summary className="ac-provider-model-group">
+          <section key={group.key} className="ac-provider-model-block" data-model-group={group.key}>
+            <div className="ac-provider-model-group">
               {t(group.title)}<span className="count">{onToggle ? `${enabled}/${rows.length}` : rows.length}</span>
               {onToggle && (
                 <span className="ac-provider-model-bulk">
@@ -315,21 +319,21 @@ function ModelGroups({ models, enabled: on, onToggle }: {
                   <button type="button" disabled={enabled === 0} onClick={event => { event.preventDefault(); onToggle(rows.map(m => m.id), false) }}>{t('全部停用')}</button>
                 </span>
               )}
-            </summary>
+            </div>
             {(onToggle ? rows.filter(model => on.has(model.id)) : rows).length > 0 && (
               <ul className="ac-provider-model-list" data-model-rows="enabled">
                 {(onToggle ? rows.filter(model => on.has(model.id)) : rows).map(model => renderRow(model))}
               </ul>
             )}
             {onToggle && rows.length > enabled && (
-              <details className="ac-provider-model-off" data-model-rows="disabled">
-                <summary>{t('未启用')}<span className="count">({rows.length - enabled})</span></summary>
+              <section className="ac-provider-model-off" data-model-rows="disabled">
+                <div className="stitch-disabled-model-label">{t('未启用')}<span className="count">({rows.length - enabled})</span></div>
                 <ul className="ac-provider-model-list">
                   {rows.filter(model => !on.has(model.id)).map(model => renderRow(model))}
                 </ul>
-              </details>
+              </section>
             )}
-          </details>
+          </section>
         )
       })}
     </>

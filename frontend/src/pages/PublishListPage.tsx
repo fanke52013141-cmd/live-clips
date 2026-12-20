@@ -102,15 +102,16 @@ const PublishListPage: React.FC = () => {
   }, [records])
 
   return (
-    <div className="ac-page ac-page--narrow">
-      <header>
+    <div className="ac-page stitch-publish-list">
+      <header className="stitch-publish-header">
         <button className="ac-back" onClick={() => navigate(`/project/${projectId}`)}>
           <Icon.Back />{t("项目")}
         </button>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginTop: 10, flexWrap: 'wrap' }}>
+        <div className="stitch-publish-heading">
           <h1 className="ac-title" style={{ marginTop: 0 }}>{t("发布")}</h1>
+          {!loading && !error && <span className="stitch-publish-count ac-mono">{records.length}</span>}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Btn size="sm" onClick={() => navigate(`/project/${projectId}/publish/week`)}>{t("排这一周")}</Btn>
+            <Btn size="sm" variant="cta" onClick={() => navigate(`/project/${projectId}/publish/week`)}>{t("排这一周")}</Btn>
             <Segmented
               size="sm"
               ariaLabel={t("发布")}
@@ -122,6 +123,16 @@ const PublishListPage: React.FC = () => {
         </div>
       </header>
 
+      {!loading && !error && records.length > 0 && (
+        <div className="stitch-publish-summary">
+          {[
+            { label: t('已发出'), count: records.filter(r => r.status === 'completed').length, tone: 'ok' },
+            { label: t('已排期'), count: records.filter(r => r.status === 'scheduled').length, tone: 'accent' },
+            { label: t('处理中'), count: records.filter(r => recordStatusKey(r.status) === '处理中').length, tone: 'neutral' },
+            { label: `${t('发布失败')} / ${t('已取消')}`, count: records.filter(r => ['failed', 'not_found', 'cancelled'].includes(r.status || '')).length, tone: 'error' },
+          ].map(item => <div key={item.tone} className="stitch-publish-stat"><span>{item.label}</span><b className={`ac-mono stitch-publish-stat--${item.tone}`}>{item.count}</b></div>)}
+        </div>
+      )}
       {loading && <div style={{ marginTop: 28 }}><StatusDot tone="accent" label={t("还在处理中")} /></div>}
       {!loading && view === 'list' && !records.length && !error && (
         <div className="ac-empty" style={{ marginTop: 28 }}>
@@ -130,15 +141,15 @@ const PublishListPage: React.FC = () => {
         </div>
       )}
       {!loading && view === 'list' && records.length > 0 && (
-        <div className="ac-rows" style={{ marginTop: 12 }}>
+        <div className="ac-rows stitch-publish-records">
           {records.map((record) => (
             <div className="ac-row" key={record.request_id}>
               <div className="ac-row-label">
                 <b>{record.title || t("切片")}</b>
-                <small>
-                  <StatusDot tone={recordTone(record.status)} label={t(recordStatusKey(record.status))} />
-                  {formatWhen(record) ? <span className="ac-mono"> · {formatWhen(record)}</span> : null}
-                  {(record.platforms || []).length > 0 && ` · ${(record.platforms || []).map(platformLabel).join(' · ')}`}
+                <small className="stitch-publish-meta">
+                  <span className={record.status === 'scheduled' ? 'stitch-publish-scheduled' : undefined}><StatusDot tone={recordTone(record.status)} label={t(recordStatusKey(record.status))} /></span>
+                  {formatWhen(record) ? <span className="ac-mono">{formatWhen(record)}</span> : null}
+                  {(record.platforms || []).map((platform, index) => <span className="stitch-publish-platform" key={`${platform}-${index}`}>{platformLabel(platform)}</span>)}
                 </small>
               </div>
               {record.status === 'scheduled' && (

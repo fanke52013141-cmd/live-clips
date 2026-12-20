@@ -38,6 +38,7 @@ export default function StudioTimelinePanel({
   const [playing, setPlaying] = useState(false)
   const [drag, setDrag] = useState<'start' | 'end' | null>(null)
   const [hover, setHover] = useState<'start' | 'end' | null>(null)
+  const [panelWidth, setPanelWidth] = useState(0)
   const dragRef = useRef(drag)
   dragRef.current = drag
 
@@ -84,12 +85,29 @@ export default function StudioTimelinePanel({
     return () => cancelAnimationFrame(raf)
   }, [playing])
 
+  // Redraw after the panel changes size, including when the window is resized.
+  useEffect(() => {
+    const panel = wrapRef.current
+    if (!panel) return
+    const measure = () => setPanelWidth(panel.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [])
+
   // 绘制
   useEffect(() => {
     const cv = canvasRef.current
     const wrap = wrapRef.current
     if (!cv || !wrap) return
-    const w = wrap.clientWidth
+    // Draw in the panel's content box so canvas pixels and pointer coordinates match.
+    const panelStyle = window.getComputedStyle(wrap)
+    const w = Math.max(1, wrap.clientWidth - parseFloat(panelStyle.paddingLeft || '0') - parseFloat(panelStyle.paddingRight || '0'))
     const dpr = window.devicePixelRatio || 1
     cv.width = w * dpr
     cv.height = H * dpr
@@ -161,9 +179,9 @@ export default function StudioTimelinePanel({
       const x1 = msToX(c.start_ms)
       const x2 = msToX(c.end_ms)
       const sel = selected?.id === c.id
-      ctx.fillStyle = sel ? 'rgba(56,189,248,0.22)' : 'rgba(59,130,246,0.14)'
+      ctx.fillStyle = sel ? 'rgba(253,224,71,0.25)' : 'rgba(59,130,246,0.14)'
       ctx.fillRect(x1, 108, x2 - x1, 30)
-      ctx.strokeStyle = sel ? '#38bdf8' : 'rgba(59,130,246,0.45)'
+      ctx.strokeStyle = sel ? '#FDE047' : 'rgba(59,130,246,0.45)'
       ctx.strokeRect(x1, 108, x2 - x1, 30)
     }
     // clips1 已采纳绿线（142）
@@ -177,11 +195,11 @@ export default function StudioTimelinePanel({
     if (selected) {
       const x1 = msToX(selStart)
       const x2 = msToX(selEnd)
-      ctx.fillStyle = 'rgba(56,189,248,0.10)'
+      ctx.fillStyle = 'rgba(253,224,71,0.10)'
       ctx.fillRect(x1, 108, x2 - x1, 30)
       for (const [hx, edge] of [[x1, 'start'], [x2, 'end']] as [number, 'start' | 'end'][]) {
         const active = drag === edge || hover === edge
-        ctx.fillStyle = active ? '#38bdf8' : '#e5e7eb'
+        ctx.fillStyle = active ? '#FDE047' : '#e5e7eb'
         const hw = active ? 7 : 5
         ctx.fillRect(hx - hw / 2, 104, hw, 38)
         ctx.fillStyle = '#14161c'
@@ -199,7 +217,7 @@ export default function StudioTimelinePanel({
     ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke()
     ctx.fillStyle = '#ef4444'
     ctx.beginPath(); ctx.moveTo(px - 5, 0); ctx.lineTo(px + 5, 0); ctx.lineTo(px, 7); ctx.closePath(); ctx.fill()
-  }, [signals, waveform, words, clips0, clips1, selected, draft, currentMs, drag, hover, dur, msToX, selStart, selEnd])
+  }, [signals, waveform, words, clips0, clips1, selected, draft, currentMs, drag, hover, dur, msToX, selStart, selEnd, panelWidth])
 
   // 拖拽（window 级监听，出画布不丢事件）
   useEffect(() => {
@@ -290,50 +308,47 @@ export default function StudioTimelinePanel({
   }
 
   return (
-    <div ref={wrapRef} style={{
-      background: '#0f1115', border: '1px solid #262a33', borderRadius: 8,
-      padding: 12, marginBottom: 12,
-    }}>
+    <div ref={wrapRef} className="stitch-timeline-panel">
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
         <video
           ref={videoRef}
           src={materialId ? studioApi.materialFileUrl(materialId) : undefined}
-          style={{ width: 300, maxHeight: 180, background: '#000', borderRadius: 6 }}
+          style={{ width: 420, maxWidth: '100%', maxHeight: 240, background: '#18181B', borderRadius: 8 }}
           onTimeUpdate={(e) => { if (!playing) setCurrentMs(e.currentTarget.currentTime * 1000) }}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           controls
         />
-        <div style={{ flex: 1, minWidth: 240, color: '#d1d5db' }}>
+        <div className="stitch-timeline-info">
           {selected ? (
             <>
               <Space size={6} wrap style={{ marginBottom: 6 }}>
                 <Tag color={selected.layer === 'clips1' ? 'green' : 'blue'}>{selected.layer}</Tag>
                 <Tag>{selected.clip_type || '未分类'}</Tag>
-                <span style={{ fontFamily: 'ui-monospace, Consolas, monospace', color: '#38bdf8' }}>
+                <span style={{ fontFamily: 'ui-monospace, Consolas, monospace', color: 'var(--ac-accent)' }}>
                   {selected.rank_score ?? '-'} 分
                 </span>
                 {weak(selected) && <Tag color="orange">不建议发布</Tag>}
               </Space>
               <div style={{ fontSize: 13, marginBottom: 4 }}>{selected.title || '（无标题）'}</div>
-              <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 8 }}>{selected.reason}</div>
+              <div style={{ fontSize: 12, color: 'var(--ac-sub)', marginBottom: 8 }}>{selected.reason}</div>
               <Space wrap>
                 {selected.layer === 'clips0' && (
                   <Button size="small" type="primary" onClick={doAdopt}>
                     采纳{draft ? '（用调整后切点）' : ''}
                   </Button>
                 )}
-                <span style={{ fontSize: 12, color: '#6b7280', fontFamily: 'ui-monospace, Consolas, monospace' }}>
+                <span style={{ fontSize: 12, color: 'var(--ac-sub)', fontFamily: 'ui-monospace, Consolas, monospace' }}>
                   {tc(currentMs)} / {tc(dur)}
                 </span>
               </Space>
             </>
           ) : (
-            <div style={{ fontSize: 13, color: '#6b7280', paddingTop: 8 }}>
+            <div style={{ fontSize: 13, color: 'var(--ac-sub)', paddingTop: 8 }}>
               点击时间轴上的候选区域选中，或按 [ / ] 切换
             </div>
           )}
-          <div style={{ fontSize: 11, color: '#4b5563', marginTop: 10, lineHeight: 1.8 }}>
+          <div style={{ fontSize: 11, color: 'var(--ac-sub)', marginTop: 10, lineHeight: 1.8 }}>
             快捷键：<b>空格</b> 播放/暂停 · <b>I</b> 入点 · <b>O</b> 出点 · <b>[ ]</b> 切换候选<br />
             拖拽白色手柄调切点（松手自动吸附词界）；clips1 直接落库，clips0 采纳时生效
           </div>
@@ -360,7 +375,7 @@ export default function StudioTimelinePanel({
         }}
         onMouseLeave={() => setHover(null)}
       />
-      <div style={{ display: 'flex', gap: 14, marginTop: 6, fontSize: 11, color: '#6b7280' }}>
+      <div style={{ display: 'flex', gap: 14, marginTop: 6, fontSize: 11, color: 'var(--ac-sub)' }}>
         <span><span style={{ color: '#2f3542' }}>▮</span> 音频波形</span>
         <span><span style={{ color: '#22d3ee' }}>━</span> 弹幕密度</span>
         <span><span style={{ color: '#f59e0b' }}>━</span> 响度</span>

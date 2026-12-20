@@ -132,6 +132,7 @@ class ErrorBoundary extends Component<Props, State> {
         }}
       >
         <div
+          className="stitch-error-page-card"
           style={{
             width: 'min(560px, 100%)',
             background: 'var(--ac-card)',
@@ -140,8 +141,8 @@ class ErrorBoundary extends Component<Props, State> {
             padding: '32px 32px 28px',
           }}
         >
-          <div className="ac-eyebrow">{t("页面出错")}</div>
-          <h1 style={{ margin: '10px 0 0', fontSize: 20, fontWeight: 600, lineHeight: 1.3, letterSpacing: '-0.01em' }}>
+          <div className="ac-eyebrow stitch-error-page-label">{t("页面出错")}</div>
+          <h1 className="stitch-error-page-title" style={{ margin: '10px 0 0', fontSize: 20, fontWeight: 600, lineHeight: 1.3, letterSpacing: '-0.01em' }}>
             {translationSuspected ? t("浏览器翻译打断了页面渲染") : t("这个页面遇到了意外错误")}
           </h1>
           <p style={{ margin: '8px 0 0', fontSize: 13.5, color: 'var(--ac-sub)', lineHeight: 1.6, maxWidth: '60ch' }}>
@@ -156,7 +157,7 @@ class ErrorBoundary extends Component<Props, State> {
             )}
           </p>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 24, flexWrap: 'wrap' }}>
+          <div className="stitch-error-page-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 24, flexWrap: 'wrap' }}>
             <Btn variant="cta" onClick={this.handleReload}>{t("刷新页面")}</Btn>
             <Btn onClick={this.handleGoHome}>{t("返回首页")}</Btn>
             <Btn variant="text" onClick={this.handleReportError}>{t("报告问题")}</Btn>

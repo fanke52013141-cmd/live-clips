@@ -127,6 +127,7 @@ const EditableTitle: React.FC<EditableTitleProps> = ({
   if (isEditing) {
     return (
       <Modal
+        className="stitch-edit-title-modal"
         title={t("编辑标题")}
         open={isEditing}
         onCancel={handleCancel}
@@ -135,7 +136,7 @@ const EditableTitle: React.FC<EditableTitleProps> = ({
         destroyOnClose
         maskClosable={false}
       >
-        <div style={{ marginBottom: '16px' }}>
+        <div className="stitch-edit-title-field">
           <Input.TextArea
             ref={inputRef}
             value={editValue}
@@ -150,10 +151,10 @@ const EditableTitle: React.FC<EditableTitleProps> = ({
               lineHeight: '1.5'
             }}
           />
+          <div className="stitch-edit-title-count">{t("字符数:")}{editValue.length}/{maxLength}</div>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ fontSize: '12px', color: '#666' }}>{t("字符数:")}{editValue.length}/{maxLength}
-          </div>
+        <div className="stitch-edit-title-actions">
+          <Button onClick={handleCancel} disabled={loading || generating}>{t("取消")}</Button>
           <Space>
             <Tooltip title={t("AI生成标题")}>
               <Button
@@ -166,7 +167,6 @@ const EditableTitle: React.FC<EditableTitleProps> = ({
                 disabled={loading}
               >{t("AI生成")}</Button>
             </Tooltip>
-            <Button onClick={handleCancel} disabled={loading || generating}>{t("取消")}</Button>
             <Button
               type="primary"
               icon={<CheckOutlined />}

@@ -414,11 +414,6 @@ const ProjectCard: React.FC<ProjectCardProps> = ({ project, onDelete, onRetry, o
               {thumbnailLoading && <span className="ac-project-thumbnail-loading">{t("生成封面中…")}</span>}
             </button>
           )}
-          <div className="ac-project-tags">
-            {weakLocalTimeline && <span className="ac-fail-pill"><StatusDot tone="error" label={t("失败")} /></span>}
-            {isExample && <span className="ac-tag ac-tag--sans">{t("示例")}</span>}
-            {project.video_category && project.video_category !== 'default' && <span className="ac-tag ac-tag--sans">{getCategoryInfo(project.video_category)}</span>}
-          </div>
         </div>
         <div className="ac-card-body">
           {weakLocalTimeline ? (
@@ -428,12 +423,17 @@ const ProjectCard: React.FC<ProjectCardProps> = ({ project, onDelete, onRetry, o
               <span className="ac-card-title">{project.name}</span>
             </button>
           )}
+          {(weakLocalTimeline || isExample || (project.video_category && project.video_category !== 'default')) && <div className="ac-project-tags stitch-project-tags">
+            {weakLocalTimeline && <span className="ac-fail-pill"><StatusDot tone="error" label={t("失败")} /></span>}
+            {isExample && <span className="ac-tag ac-tag--sans">{t("示例")}</span>}
+            {project.video_category && project.video_category !== 'default' && <span className="ac-tag ac-tag--sans">{getCategoryInfo(project.video_category)}</span>}
+          </div>}
           {!weakLocalTimeline && (awaitingConfirmation ? (
-            <div className="ac-project-status"><StatusDot tone="muted" label={t("待确认制作类型")} /><Btn size="sm" onClick={() => navigate(`/import/${project.id}`)}>{t("查看建议")}</Btn></div>
+            <div className="ac-project-status stitch-row-status"><StatusDot tone="muted" label={t("待确认制作类型")} /><Btn size="sm" onClick={() => navigate(`/import/${project.id}`)}>{t("查看建议")}</Btn></div>
           ) : isManaged && project.status === 'processing' ? (
-            <StatusDot tone="accent" label={t("制作中 · 查看进度")} />
+            <div className="stitch-row-status"><StatusDot tone="accent" label={t("制作中 · 查看进度")} /></div>
           ) : (
-            <UnifiedStatusBar projectId={project.id} status={normalizedStatus} downloadProgress={progressPercent} />
+            <div className="stitch-row-status"><UnifiedStatusBar projectId={project.id} status={normalizedStatus} downloadProgress={progressPercent} /></div>
           ))}
           {normalizedStatus === 'completed' && (
             <div className="ac-project-counts ac-mono">

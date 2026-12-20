@@ -34,6 +34,7 @@ import { trackLaunch } from './analytics/lifecycle'
 import { installDomTranslationGuard } from './utils/domTranslationGuard'
 import { initSentry } from './desktop/sentry'
 import './index.css'
+import './stitch.css'
 
 // 必须在 React 挂载前装好：浏览器网页翻译会移动文本节点，否则 React 更新时整页崩（#100）
 installDomTranslationGuard()
@@ -87,21 +88,21 @@ function ThemedApp() {
       algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       token: {
         // Krepling Editorial Minimal tokens — see frontend/DESIGN.md
-        colorPrimary: isDark ? '#A78BFA' : '#8B5CF6',
-        colorText: isDark ? '#ECEAE6' : '#0A0A0A',
-        colorTextSecondary: isDark ? '#C4C2BC' : '#3F3F46',
-        colorBgBase: isDark ? '#19181A' : '#FAFAF8',
+        colorPrimary: isDark ? '#FDE047' : '#854D0E',
+        colorText: isDark ? '#ECEAE6' : '#18181B',
+        colorTextSecondary: isDark ? '#C4C2BC' : '#52525B',
+        colorBgBase: isDark ? '#19181A' : '#FFFDF7',
         colorBgContainer: isDark ? '#211F22' : '#FFFFFF',
-        colorBorder: isDark ? '#2C2A2D' : '#E7E5E4',
-        colorBorderSecondary: isDark ? '#232124' : '#F0EEEA',
-        borderRadius: 12,
+        colorBorder: isDark ? '#2C2A2D' : '#E6DFC5',
+        colorBorderSecondary: isDark ? '#232124' : '#EFEAD6',
+        borderRadius: 8,
         fontFamily: '"Inter","Geist","PingFang SC","Noto Sans SC",system-ui,-apple-system,sans-serif',
         controlHeight: 38,
       },
       components: {
-        Button: { borderRadius: 999, controlHeight: 40, fontWeight: 500, primaryShadow: 'none' },
-        Select: { borderRadius: 12 },
-        Card: { borderRadiusLG: 20 },
+        Button: { borderRadius: 8, controlHeight: 40, fontWeight: 500, primaryShadow: 'none' },
+        Select: { borderRadius: 8 },
+        Card: { borderRadiusLG: 16 },
       },
     }}
     >

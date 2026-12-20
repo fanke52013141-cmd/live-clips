@@ -216,8 +216,8 @@ export default function HomePage() {
       minHeight: '100vh',
       background: 'var(--ac-bg)'
     }}>
-      <Content style={{ padding: '40px 56px 56px', position: 'relative' }}>
-        <div style={{ maxWidth: '1200px', margin: '0 auto', position: 'relative' }}>
+      <Content style={{ padding: '28px 24px 56px', position: 'relative' }}>
+        <div style={{ maxWidth: '1152px', margin: '0 auto', position: 'relative' }}>
           <FirstRunSetup onStatus={setSetupNeeded} openRequest={setupRequest} />
           <CreativeImport onImported={loadProjects} blocked={setupNeeded === true} onBlocked={() => setSetupRequest(n => n + 1)} onExample={() => void openExample()} exampleBusy={exampleBusy} />
           {pendingImports.length>0&&<div className="studio-import-resume"><b>{t('未完成的导入')}</b>{pendingImports.map(p=><button key={p.id} className="studio-link" onClick={()=>navigate(`/import/${p.id}`)}>{p.name} · {t('继续导入确认')}</button>)}</div>}
@@ -233,7 +233,7 @@ export default function HomePage() {
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'baseline',
-              marginTop: '56px',
+              marginTop: '28px',
               marginBottom: '22px'
             }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '12px' }}>
@@ -241,7 +241,7 @@ export default function HomePage() {
                   level={2}
                   style={{ margin: 0, color: 'var(--ac-ink)', fontSize: '16px', fontWeight: 600 }}
                 >{t("我的项目")}</Title>
-                <Text style={{ color: 'var(--ac-muted)', fontSize: '13px' }}>
+                <Text className="stitch-home-project-count">
                   {filteredProjects.length}
                 </Text>
               </div>
@@ -295,12 +295,7 @@ export default function HomePage() {
                    <div className="ac-empty"><b>{t("没有找到匹配的项目")}</b></div>
                  )
                ) : (
-                 <div style={{
-                   display: 'grid',
-                   gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-                   gap: '24px',
-                   justifyContent: 'start'
-                 }}>
+                 <div className="stitch-project-list">
                    {filteredProjects.map((project: Project) => (
                      <div key={project.id} style={{ position: 'relative', zIndex: 1 }}>
                        <ProjectCard 

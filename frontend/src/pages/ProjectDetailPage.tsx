@@ -314,7 +314,7 @@ const ProjectDetailPage: React.FC = () => {
   }
 
   return (
-    <div className="ac-page">
+    <div className={`ac-page stitch-project${isFailed ? ' is-failed' : ''}`}>
       {/* Krepling 特色右侧浮动锚点导航（frontend/DESIGN.md「锚点导航」） */}
       {isCompleted || isVisual ? (
         <FloatingAnchorNav items={[
@@ -323,18 +323,18 @@ const ProjectDetailPage: React.FC = () => {
         ]} />
       ) : null}
       {/* 页头：返回 · 标题 · mono 元信息 */}
-      <header id="section-top">
-        <button className="ac-back" onClick={() => navigate('/')}>
-          <Icon.Back />{t("项目")}</button>
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 24 }}>
-          <div style={{ minWidth: 0 }}>
-            <h1 className="ac-title">{currentProject.name}</h1>
+      <header id="section-top" className="stitch-project-header">
+        <div className="stitch-project-heading">
+          <div className="stitch-project-identity">
+            <div className="stitch-project-title-row">
+              <button className="ac-back" onClick={() => navigate('/')}><Icon.Back />{t("项目")}</button>
+              <h1 className="ac-title">{currentProject.name}</h1>
+            </div>
             <div className="ac-meta">
               {isVisual ? <span>{t('智能制作')}</span> : isCompleted ? (
                 <>
-                  <span>{t("切片数量", { count: clips.length })}</span>
-                  <span className="dot" />
-                  <span>{t("合集数量", { count: collections.length })}</span>
+                  <span className="stitch-meta-chip">{t("切片数量", { count: clips.length })}</span>
+                  <span className="stitch-meta-chip">{t("合集数量", { count: collections.length })}</span>
                   {totalClipSec > 0 && (
                     <>
                       <span className="dot" />
@@ -370,7 +370,7 @@ const ProjectDetailPage: React.FC = () => {
           {isCompleted && clips.length > 0 && (
             <>
               <Btn onClick={() => navigate('/studio/review?from=autoclip', { state: { suggestedName: currentProject.name } })}>{t("在 SliceStudio 中审核")}</Btn>
-              <Btn onClick={() => navigate(`/project/${currentProject.id}/publish`)}>{t("发布")}</Btn>
+              <Btn variant="cta" onClick={() => navigate(`/project/${currentProject.id}/publish`)}>{t("发布")}</Btn>
             </>
           )}
           {!isVisual && currentProject.status === 'pending' && (

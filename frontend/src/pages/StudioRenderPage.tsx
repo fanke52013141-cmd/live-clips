@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { studioPath, StudioStageLinks, type StudioPageProps } from '../components/StudioProjectRoute'
 import {
-  Alert, Button, Card, Checkbox, Collapse, Descriptions, Input, InputNumber, Modal, Select,
+  Alert, Button, Card, Checkbox, Descriptions, Input, InputNumber, Modal, Select,
   Space, Switch, Table, Tag, message,
 } from 'antd'
 import {
@@ -179,7 +179,7 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
   const prog = renderTask?.progress
 
   return (
-    <div style={{ padding: 16, display: 'grid', gap: 16 }}>
+    <div className="stitch-workbench">
       {modalContext}
       <StudioStageLinks current="render" pid={pid} />
       <Card size="small" title="渲染 / 钩子工坊">
@@ -200,7 +200,7 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
           <Button type="primary" loading={busy} disabled={!pid} onClick={doRender}>开始渲染</Button>
           <Button disabled={!busy} onClick={() => studioApi.cancel(pid).then(() => message.info('已请求取消'))}>取消</Button>
         </Space>
-        <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 8 }}>
+        <div className="stitch-render-options">
           {([
             ['portrait', opts.portrait ? (opts.platform === 'xhs' ? '适配竖屏 3:4' : '适配竖屏 9:16') : '保留原片比例'], ['subtitles', '对白字幕（有词级时间时高亮）'], ['debreath', '去气口（三重判定）'],
             ['filler_cut', '口头禅剪除（保守）'], ['cold_open', '冷开场（原生钩子）'],
@@ -210,7 +210,7 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
           ] as [keyof RenderOptions, string][]).map(([k, label]) => (
             <Space key={k}>
               <Switch
-                size="small" checked={Boolean(opts[k])}
+                size="small" aria-label={label} checked={Boolean(opts[k])}
                 onChange={(v) => setOpts({ ...opts, [k]: v })}
               />
               <span>{label}</span>
@@ -303,7 +303,7 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
             const isMock = Boolean(a.meta?.mock)
             const isVideo = a.kind === 'hook_video'
             return (
-              <div key={a.id} style={{ border: '1px solid #e8e8e8', borderRadius: 6, padding: 8 }}>
+              <div key={a.id} className="stitch-workbench-asset">
                 <Space size={4} style={{ marginBottom: 6 }}>
                   <Tag color={isVideo ? 'purple' : 'blue'}>{isVideo ? 'L4 生视频' : 'L3 生图'}</Tag>
                   {isMock
@@ -313,8 +313,8 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
                 {isMock ? (
                   <div style={{
                     height: 120, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    background: '#fafafa', border: '1px dashed #d9d9d9', borderRadius: 4,
-                    color: '#999', fontSize: 12, padding: 8, textAlign: 'center',
+                    background: 'var(--ac-line-2)', border: '1px dashed var(--ac-line)', borderRadius: 8,
+                    color: 'var(--ac-sub)', fontSize: 12, padding: 8, textAlign: 'center',
                   }}>
                     mock 占位产物（非真实媒体）<br />{String(a.meta?.prompt || '').slice(0, 40)}
                   </div>
@@ -325,7 +325,7 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
                   <img alt="L3 生图" style={{ width: '100%', borderRadius: 4 }}
                     src={studioApi.artifactFileUrl(a.id)} />
                 )}
-                <div style={{ marginTop: 6, fontSize: 12, color: '#666' }}>
+                <div style={{ marginTop: 6, fontSize: 12, color: 'var(--ac-sub)' }}>
                   候选 {a.candidate_id?.slice(0, 8)}
                 </div>
                 <Checkbox
@@ -415,13 +415,10 @@ export default function StudioRenderPage({ pid, projects }: StudioPageProps) {
                     ))}
                 </Descriptions.Item>
               </Descriptions>
-              <Collapse
-                size="small" style={{ marginTop: 8 }}
-                items={[{
-                  key: 'meta', label: '完整回执（剪辑/钩子/响度/自检）',
-                  children: <pre style={{ maxHeight: 300, overflow: 'auto', fontSize: 12 }}>{JSON.stringify(selected.meta, null, 2)}</pre>,
-                }]}
-              />
+              <section className="stitch-render-receipt">
+                <h3>完整回执（剪辑/钩子/响度/自检）</h3>
+                <pre>{JSON.stringify(selected.meta, null, 2)}</pre>
+              </section>
             </div>
           </div>
         )}

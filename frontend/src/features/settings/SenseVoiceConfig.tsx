@@ -48,10 +48,10 @@ export default function SenseVoiceConfig() {
       disabled={!runtime || busy}
       onPrepare={() => void act()} />
     <p className="ac-note">{t('仅安装所需模型，不启用说话人分离。')} <a href="https://huggingface.co/FunAudioLLM/SenseVoiceSmall" target="_blank" rel="noreferrer">{t('模型与许可说明')}</a></p>
-    {runtime?.status === 'ready' && <details className="ac-disclosure"><summary>{t('高级')}</summary>
+    {runtime?.status === 'ready' && <section className="ac-disclosure stitch-model-management"><h3>{t('高级')}</h3>
       <Row label={t('删除 SenseVoice 组件与模型')} hint={t('删除后需要重新下载才能使用。')}>
         <Btn variant="danger" size="sm" disabled={busy} onClick={() => void act(true)}>{t('删除')}</Btn>
       </Row>
-    </details>}
+    </section>}
   </div>
 }

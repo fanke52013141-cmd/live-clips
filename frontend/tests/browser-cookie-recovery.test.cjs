@@ -159,7 +159,7 @@ test('#481 import expands the browser picker and keeps the chosen browser on sub
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     const select = host.querySelector('#studio-browser-cookie')
     assert.ok(select, 'the browser picker is on the import form')
-    assert.equal(select.closest('details').open, true)
+    assert.ok(select.closest('.stitch-browser-control'), 'the recovery picker is visible without a disclosure')
     assert.equal(host.querySelector('textarea').value, 'https://www.youtube.com/watch?v=abc')
     assert.match(host.textContent, /还没有选择浏览器/)
     assert.equal(host.querySelector('[role="dialog"]'), null)
@@ -242,7 +242,7 @@ test('#481 import review uses the same browser action for source_blocked', () =>
     '../../ui': { Btn: props => { buttons.push(props); return React.createElement('button', null, props.children) } },
     './useWorkspace': { useWorkspace: () => ({ workspace: { analysis: { status: 'failed', error_code: 'source_blocked', error: hint }, plan: null, drafts: [], events: [], jobs: [] }, error: '', refresh() {} }) },
     './api': { studioApi: {}, errorText: String },
-    '../../ui/PipelineSteps': loadTs(path.resolve(studio, '../../ui/PipelineSteps.tsx'), { '../i18n': { t: value => value } }),
+    '../../ui/PipelineSteps': loadTs(path.resolve(studio, '../../ui/PipelineSteps.tsx'), { '../i18n': { t: value => value }, 'react-i18next': { useTranslation() {} } }),
     './PlanSummary': { default: () => null },
     './importReadiness': loadTs(path.join(studio, 'importReadiness.ts')),
     './browserCookieRecovery': recovery,

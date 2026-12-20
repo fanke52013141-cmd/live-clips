@@ -123,6 +123,7 @@ const EditableCollectionTitle: React.FC<EditableCollectionTitleProps> = ({
   if (isEditing) {
     return (
       <Modal
+        className="stitch-edit-title-modal"
         title={t("编辑合集标题")}
         open={isEditing}
         onCancel={handleCancel}
@@ -131,7 +132,7 @@ const EditableCollectionTitle: React.FC<EditableCollectionTitleProps> = ({
         destroyOnClose
         maskClosable={false}
       >
-        <div style={{ marginBottom: '16px' }}>
+        <div className="stitch-edit-title-field">
           <Input.TextArea
             ref={inputRef}
             value={editValue}
@@ -146,21 +147,12 @@ const EditableCollectionTitle: React.FC<EditableCollectionTitleProps> = ({
               lineHeight: '1.5'
             }}
           />
-          <div style={{ 
-            textAlign: 'right', 
-            marginTop: '8px', 
-            fontSize: '12px', 
-            color: '#999' 
-          }}>
+          <div className="stitch-edit-title-count">
             {editValue.length}/{maxLength}
           </div>
         </div>
         
-        <div style={{ 
-          display: 'flex', 
-          justifyContent: 'space-between', 
-          alignItems: 'center' 
-        }}>
+        <div className="stitch-edit-title-actions">
           <Button 
             onClick={handleCancel}
             disabled={loading || generating}

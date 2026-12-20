@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { projectApi } from '../services/api'
-import { Btn, Icon, ProgressLine, Row, StatusDot } from '../ui'
+import { Btn, Icon, ProgressLine, StatusDot } from '../ui'
 import { openExternalLink } from '../utils/externalLinks'
 import { publishGuideHref } from '../publish/guide'
 import {
@@ -149,12 +149,13 @@ const PublishWeekPage: React.FC = () => {
   }
 
   return (
-    <div className="ac-page ac-page--narrow">
-      <header>
+    <div className="ac-page stitch-publish-week">
+      <header className="stitch-publish-form-header">
         <button className="ac-back" onClick={() => navigate(`/project/${projectId}/publish`)}>
           <Icon.Back />{t("发布")}
         </button>
         <h1 className="ac-title">{t("排这一周")}</h1>
+        {!loading && configured && <div className="stitch-week-header-badges"><span>{t('每周一、三、五 · 09:00')}</span><span>{t('默认仅自己可见')}</span></div>}
       </header>
 
       {loading && <div style={{ marginTop: 28 }}><StatusDot tone="accent" label={t("还在处理中")} /></div>}
@@ -172,21 +173,27 @@ const PublishWeekPage: React.FC = () => {
           <p className="ac-sub" style={{ marginTop: 20 }}>
             {t("按分数把还没发的切片填进每周一、三、五的 09:00。确认之后才会提交，默认仅自己可见。")}
           </p>
-          <div className="ac-rows" style={{ marginTop: 8 }}>
-            {slots.map((slot) => {
+          <div className="stitch-week-slots">
+            {slots.map((slot, index) => {
               const title = slot.title || t("切片")
-              const hint = slot.state === 'empty'
+              const label = slot.state === 'empty'
                 ? t("这一档还空着")
                 : slot.state === 'taken'
                   ? (slot.title || t("这一档已经有安排"))
-                  : `${title} · ${t("分数 {{score}}", { score: shownScore(slot.score) })}`
+                  : title
               return (
-                <Row key={slot.stamp} label={<span className="ac-mono">{slotWhen(slot.at)}</span>} hint={hint} />
+                <div key={slot.stamp} className={`stitch-week-slot is-${slot.state}`}>
+                  <time className="stitch-week-time ac-mono" dateTime={slot.stamp}>{slotWhen(slot.at)}</time>
+                  <div className="stitch-week-slot-body">
+                    <b>{label}</b>
+                    {slot.state === 'new' && <span>{t("分数 {{score}}", { score: shownScore(slot.score) })}</span>}
+                  </div>
+                  <span className="stitch-week-number ac-mono" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+                </div>
               )
             })}
           </div>
           {nothingLeft && <p className="ac-sub">{t("这一周没有还没发过的切片。")}</p>}
-          <p className="ac-sub">{t("TikTok 每天最多 15 条，YouTube 每天最多 10 条。这一周每天只排一条。")}</p>
           {running && progress && (
             <>
               <div style={{ marginTop: 16 }}><ProgressLine percent={Math.round((progress.done / progress.total) * 100)} /></div>
@@ -194,7 +201,8 @@ const PublishWeekPage: React.FC = () => {
             </>
           )}
           {!platforms.length && <p className="ac-sub">{t("这个账号还没有连接平台。")}</p>}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 28 }}>
+          <div className="stitch-week-footer">
+            <p className="ac-sub">{t("TikTok 每天最多 15 条，YouTube 每天最多 10 条。这一周每天只排一条。")}</p>
             <Btn variant="cta" loading={running} disabled={!fresh.length || !platforms.length} onClick={() => void confirm()}>{t("确认排期")}</Btn>
           </div>
         </>

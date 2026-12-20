@@ -104,8 +104,8 @@ export default function DraftSettingsPanel({ draft, patch, scene, currentTime, o
           onChange={e => scene ? onShot(scene.id, { crop_x: Number(e.target.value) }) : patch({ crop_x: Number(e.target.value) })} />
       </Row>}
 
-      {draft.packaging ? <PackagingSettings draft={draft} patch={patch} /> : <details className="ac-disclosure" open={!!draft.hook.trim() || undefined}>
-        <summary>{t("片头文字（可选）")}</summary>
+      {draft.packaging ? <PackagingSettings draft={draft} patch={patch} /> : <section className="ac-disclosure stitch-editor-section">
+        <h3>{t("片头文字（可选）")}</h3>
         <Row stack label={t("片头文字")} hint={t("在第一个镜头上显示最多 4 秒的大字，适合游戏、推广类内容；访谈、讲解可以留空。")}>
           <textarea className="ac-input ac-textarea" style={{ minHeight: 56 }} aria-label={t("片头标题文字")} maxLength={120} value={draft.hook} placeholder={t("例如：一个问题，或一句结论")} onChange={e => patch({ hook: e.target.value })} />
         </Row>
@@ -121,8 +121,8 @@ export default function DraftSettingsPanel({ draft, patch, scene, currentTime, o
               </button>)}
             </div>
           </Row>
-          {artwork && <details className="ac-disclosure">
-            <summary>{t("调整文字样式")}</summary>
+          {artwork && <section className="ac-disclosure stitch-editor-section">
+            <h3>{t("调整文字样式")}</h3>
             <Row label={t("样式版本")}>
               <Select aria-label={t("样式版本")} size="small" style={{ width: 160 }} value={draft.title_template_version ?? 1}
                 options={titleVersions(draft.title_style).map(v => ({ value: v.value, label: t(v.label) }))}
@@ -140,9 +140,9 @@ export default function DraftSettingsPanel({ draft, patch, scene, currentTime, o
             {!['pixel', 'frosted'].includes(style) && <Row label={t("入场动效")} hint={t("翻译与动效以渲染结果为准；支持手动换行。")}>
               <Switch size="small" checked={draft.title_motion ?? true} onChange={value => patch({ title_motion: value })} />
             </Row>}
-          </details>}
+          </section>}
         </>}
-      </details>}
+      </section>}
 
       {!draft.packaging && <Row label={t("文字语言")} hint={t("选择翻译语言后，渲染时会翻译片头文字与字幕。")}>
         <Select aria-label={t("文字语言")} size="small" style={{ width: 140 }} value={draft.language}

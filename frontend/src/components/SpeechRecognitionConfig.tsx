@@ -133,6 +133,7 @@ const SpeechRecognitionConfig: React.FC<SpeechRecognitionConfigProps> = ({ selec
     {!hideProvider && <Row label={t('提供商')} hint={t('在本机把音频转成字幕，不上传音频，无需 API Key。')}>
       <span>{t('Whisper · 本地')}</span>
     </Row>}
+    <div className="stitch-local-model-overview">
     <Row wide label={t('转写模型')} hint={t('视频没有字幕时使用。模型越大通常越准确，也需要更多时间和内存。')}>
       <Select aria-label={t('转写模型')} style={{ width: '100%' }} value={selectedModel} loading={loading} disabled={preparing || installing || downloading}
         options={(models.length ? models.map(m => ({ value: m.name, label: `${m.name} · ${m.size}` })) : ['tiny', 'base', 'small', 'medium', 'large-v3'].map(name => ({ value: name, label: name })))}
@@ -147,18 +148,19 @@ const SpeechRecognitionConfig: React.FC<SpeechRecognitionConfigProps> = ({ selec
       disabled={runtime?.platform_supported === false || loading || !runtime}
       onPrepare={() => void prepare()} />
     {!runtime && !loading && <p className="ac-note">{t('暂时无法读取本地模型状态。')} <Btn variant="text" size="sm" onClick={() => void refresh()}>{t('重试')}</Btn></p>}
-    <details className="ac-disclosure"><summary>{t('本地模型管理')}</summary>
+    </div>
+    <section className="ac-disclosure stitch-model-management"><h3>{t('本地模型管理')}</h3>
       <Row label={t('模型下载源')} hint={t('自动：官方源连不上时改用 hf-mirror 镜像。')}>
         <Select aria-label={t('模型下载源')} style={{ minWidth: 180 }} value={modelSource} disabled={downloading}
           options={[{ value: 'auto', label: t('自动') }, { value: 'huggingface', label: 'Hugging Face' }, { value: 'hf-mirror', label: t('hf-mirror 镜像') }]}
           onChange={value => void changeModelSource(value as WhisperModelSource)} />
       </Row>
-      {models.filter(m => m.status === 'downloaded').map(m => <Row key={m.name} label={`${m.name} · ${m.size}`}>
+      <div className="stitch-local-model-list">{models.filter(m => m.status === 'downloaded').map(m => <Row key={m.name} label={`${m.name} · ${m.size}`}>
         <Popconfirm title={t('删除模型 {{value1}}？', { value1: m.name })} onConfirm={() => handleDelete(m.name)} okText={t('删除')} cancelText={t('取消')}><Btn variant="danger" size="sm">{t('删除')}</Btn></Popconfirm>
-      </Row>)}
+      </Row>)}</div>
       {installed && <Row label={t('本地转写组件')}><Popconfirm title={t('卸载 Whisper 运行时？已下载的模型不会被删除。')} onConfirm={handleUninstall} okText={t('卸载')} cancelText={t('取消')}><Btn variant="danger" size="sm">{t('卸载')}</Btn></Popconfirm></Row>}
       {runtime?.log_tail && <pre className="ac-note" style={{ maxHeight: 120, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{runtime.log_tail}</pre>}
-    </details>
+    </section>
   </div>
 }
 
